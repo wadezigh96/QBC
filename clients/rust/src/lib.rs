@@ -1,16 +1,37 @@
-//! Prototype Rust client for QBC vault intents.
+//! QBC Rust core: the primary implementation of QBC.
 //!
-//! EXPERIMENTAL: this crate builds and hashes intents and implements the
-//! original QBC-HBS v0 hash-based signature experiment. QBC-HBS is not a
-//! standardized or audited algorithm; the mock signer is not post-quantum
-//! cryptography. Do not use either to secure real funds.
+//! Rust owns key generation and signing (QBC-HBS v0), persistent signer
+//! state with anti-rollback protection, typed vault intents and digest
+//! encoding, agent-session policy evaluation, research benchmarks, and
+//! the `qbc` CLI. Solidity remains only the on-chain adapter that BNB
+//! EVM requires: the vault contract and its signature verifier. Python
+//! is a secondary client locked to the same golden vectors.
+//!
+//! EXPERIMENTAL: QBC-HBS is not a standardized or audited algorithm; the
+//! mock signer is not post-quantum cryptography. Do not use either to
+//! secure real funds.
 
 use std::fmt;
 
+pub mod bench;
+pub mod cli;
 mod hbs;
+pub mod hex;
 mod keccak;
-pub use hbs::{algorithm_id, verify_hbs, QbcHbsKeyPair, QbcHbsSigner, VERIFIER_VERSION};
+pub mod policy;
+pub mod state;
+pub use hbs::{
+    algorithm_id, verify_hbs, QbcHbsKeyPair, QbcHbsSigner, MAX_HEIGHT, VERIFIER_VERSION,
+};
 pub use keccak::keccak256;
+pub use policy::{
+    encode_create_agent_session_data, encode_revoke_agent_session_data, AgentActionRequest,
+    AgentSessionPolicy, DenyReason, PolicyDecision,
+};
+pub use state::{
+    rotation_plan, LoadReport, PersistentSigner, PersistentSignerState, RotationAction,
+    RotationPlan, StateError,
+};
 
 const INTENT_DOMAIN: &[u8] = b"QBC_INTENT_V1";
 const EXECUTE_INTENT_SIGNATURE: &[u8] = b"executeIntent((uint256,address,uint8,address,bytes32,address,uint256,uint256,uint256,uint256,bytes32,uint32,bytes32),bytes,bytes)";
@@ -33,11 +54,14 @@ pub enum Action {
 }
 
 /// Minimal big-endian 256-bit unsigned integer for ABI words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Lexicographic byte order equals numeric order for big-endian words,
+/// so the derived `Ord` is the numeric ordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct U256(pub [u8; 32]);
 
 impl U256 {
     pub const ZERO: Self = Self([0u8; 32]);
+    pub const MAX: Self = Self([0xff; 32]);
 
     pub fn from_u128(value: u128) -> Self {
         let mut bytes = [0u8; 32];
@@ -51,6 +75,42 @@ impl U256 {
 
     pub fn is_zero(self) -> bool {
         self.0 == [0u8; 32]
+    }
+
+    /// Checked addition; `None` on overflow beyond 256 bits.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        let mut out = [0u8; 32];
+        let mut carry = 0u16;
+        for i in (0..32).rev() {
+            let sum = self.0[i] as u16 + other.0[i] as u16 + carry;
+            out[i] = (sum & 0xff) as u8;
+            carry = sum >> 8;
+        }
+        if carry != 0 {
+            None
+        } else {
+            Some(Self(out))
+        }
+    }
+
+    /// Checked subtraction; `None` on underflow.
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        if self < other {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        let mut borrow = 0i16;
+        for i in (0..32).rev() {
+            let diff = self.0[i] as i16 - other.0[i] as i16 - borrow;
+            if diff < 0 {
+                out[i] = (diff + 256) as u8;
+                borrow = 1;
+            } else {
+                out[i] = diff as u8;
+                borrow = 0;
+            }
+        }
+        Some(Self(out))
     }
 }
 

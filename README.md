@@ -1,5 +1,7 @@
 # QBC for BNB New L1
 
+**Post-quantum authorization for BNB New L1 vaults and AI agents.**
+
 ## Grant Proposal
 
 **Applicant:** wkamz — Independent security researcher and builder  
@@ -347,6 +349,73 @@ The project will be considered successful if it delivers:
 - a usable TypeScript SDK;
 - testnet/devnet deployments and a public demo;
 - documentation that clearly states both capabilities and limitations.
+
+## BNB Chain Wishlist Fit
+
+QBC directly addresses three BNB Chain grant priorities:
+
+1. **Developer tooling and infrastructure:** reusable verifier interfaces, signed-intent formats, SDK, benchmarks, and integration documentation.
+2. **Decentralized AI:** enforceable spending limits, target restrictions, expiry, and revocation for autonomous agents.
+3. **Privacy and long-term security:** post-quantum root authorization for vaults and treasuries that must remain credible over long time horizons.
+
+## Technical Evidence and Cost Boundary
+
+ML-DSA-44, the first target parameter set, uses a 1,312-byte public key and a 2,420-byte signature under NIST FIPS 204. Published EVM research by Fireblocks measured a fully FIPS 204-compliant ML-DSA-44 verifier at approximately 1.23 million gas per verification, plus roughly 4.1 million gas one time to deploy its 20,545-byte expanded public key as contract code. That implementation is research code and has not been audited, so QBC will independently reproduce benchmarks on BNB Smart Chain testnet and BNB New L1 devnet/public testnet when available.
+
+These costs define the product boundary honestly: QBC is for high-value vault withdrawals, treasury policy changes, key rotation, recovery, and agent-root approvals. It is not designed for micropayments or high-frequency agent actions. Routine agent activity stays inside narrow session limits; only sensitive actions pay the post-quantum verification cost.
+
+## Technical Specification Summary
+
+### Signed intent
+
+Every sensitive action is authorized by a domain-separated intent containing:
+
+- protocol and intent version;
+- chain ID and vault address;
+- action type;
+- target contract and calldata hash;
+- token, amount, and native value where applicable;
+- nonce and expiry;
+- algorithm ID, verifier version, and key ID.
+
+The vault rejects expired, replayed, wrong-chain, wrong-vault, deprecated-algorithm, and revoked-key intents.
+
+### Verifier interface
+
+Verifiers sit behind a versioned interface equivalent to:
+
+```solidity
+interface IQBCVerifier {
+    function algorithmId() external view returns (bytes32);
+    function version() external view returns (uint32);
+    function verify(
+        bytes calldata publicKey,
+        bytes calldata intentHash,
+        bytes calldata signature
+    ) external view returns (bool);
+}
+```
+
+The registry records active, deprecated, and disabled verifier versions. Adding, deprecating, or disabling a verifier is timelocked and requires current post-quantum root authorization.
+
+### Agent session policy
+
+Each agent session is bounded by:
+
+- maximum amount per action and per period;
+- allowed token, target contract, and function selector;
+- start time, expiry, and revocation status;
+- optional requirement for post-quantum approval above a threshold.
+
+Session keys cannot rotate root keys, change verifier policy, disable timelocks, or withdraw above their configured limits.
+
+### Recovery
+
+Guardian recovery is delayed, threshold-based, publicly observable through events, rate-limited, and cancellable by the current post-quantum root key before the delay expires. Recovery cannot silently replace the root key or bypass the delay.
+
+### Testing
+
+Acceptance testing includes official ML-DSA vectors, malformed signature and public-key rejection, replay and expiry tests, wrong-chain and wrong-vault tests, key rotation and algorithm-sunset tests, agent-limit boundary tests, recovery-delay tests, fuzzing, invariant testing, and reproducible gas snapshots.
 
 ## Funding Disclosure
 

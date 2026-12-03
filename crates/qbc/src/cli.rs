@@ -1,0 +1,411 @@
+//! Command-line interface for the QBC Rust core.
+//!
+//! Commands: `keygen`, `inspect`, `remaining`, `intent-digest`,
+//! `sign-intent`, `verify`, `rotate-plan`, `bench`, and `help`.
+//!
+//! Safety notes printed by the CLI itself: the state file contains the
+//! seed (private key), signing burns a one-time leaf before the
+//! signature is released, and QBC-HBS v0 is experimental and unaudited.
+
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+
+use crate::bench::{benchmark_hbs, parameter_table, signature_size_bytes};
+use crate::hex::{
+    decode_hex, encode_hex_prefixed, format_u256_decimal, parse_address, parse_bytes32, parse_u256,
+};
+use crate::state::{rotation_plan, PersistentSigner, PersistentSignerState, RotationAction};
+use crate::{algorithm_id, calldata_hash, verify_hbs, Action, Intent, VERIFIER_VERSION};
+
+pub const USAGE: &str = "\
+qbc - QBC Rust core (experimental QBC-HBS v0; not audited; no real funds)
+
+USAGE:
+  qbc keygen --state <path> [--height <1-16>] [--seed-hex <64 hex>] [--force]
+  qbc inspect --state <path>
+  qbc remaining --state <path>
+  qbc intent-digest --chain-id <n> --vault <addr> --action <name> \
+--target <addr> --token <addr> --amount <n> --value <n> --nonce <n> \
+--expiry <n> --key-id <bytes32> [--data-hex <hex>]
+  qbc sign-intent --state <path> --digest-hex <64 hex>
+  qbc verify --public-key-hex <hex> --digest-hex <64 hex> --signature-hex <hex>
+  qbc rotate-plan --state <path> [--threshold <n>]
+  qbc bench [--height <1-16>] [--iterations <n>]
+  qbc help
+
+Actions: withdraw-native, withdraw-token, execute, register-root-key,
+rotate-root-key, revoke-root-key, schedule-policy, create-agent-session,
+revoke-agent-session, cancel-recovery, cancel-policy.
+
+The state file contains the seed (private key). Signing burns a
+one-time leaf in persisted state before releasing the signature; a
+signature in a reverted or unincluded transaction still burns its leaf.";
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].as_str())
+}
+
+fn required_flag<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
+    flag(args, name).ok_or_else(|| format!("missing required flag {name}\n\n{USAGE}"))
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|arg| arg == name)
+}
+
+fn parse_height(args: &[String], default: u8) -> Result<u8, String> {
+    match flag(args, "--height") {
+        Some(text) => text
+            .parse::<u8>()
+            .map_err(|_| format!("invalid --height value {text:?}")),
+        None => Ok(default),
+    }
+}
+
+fn state_path(args: &[String]) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(required_flag(args, "--state")?))
+}
+
+fn random_seed() -> Result<[u8; 32], String> {
+    let mut seed = [0u8; 32];
+    let mut file = fs::File::open("/dev/urandom")
+        .map_err(|e| format!("cannot open /dev/urandom for seed generation: {e}"))?;
+    file.read_exact(&mut seed)
+        .map_err(|e| format!("cannot read seed from /dev/urandom: {e}"))?;
+    Ok(seed)
+}
+
+fn action_from_name(name: &str) -> Result<Action, String> {
+    Ok(match name {
+        "withdraw-native" => Action::WithdrawNative,
+        "withdraw-token" => Action::WithdrawToken,
+        "execute" => Action::Execute,
+        "register-root-key" => Action::RegisterRootKey,
+        "rotate-root-key" => Action::RotateRootKey,
+        "revoke-root-key" => Action::RevokeRootKey,
+        "schedule-policy" => Action::SchedulePolicy,
+        "create-agent-session" => Action::CreateAgentSession,
+        "revoke-agent-session" => Action::RevokeAgentSession,
+        "cancel-recovery" => Action::CancelRecovery,
+        "cancel-policy" => Action::CancelPolicy,
+        other => return Err(format!("unknown action {other:?}\n\n{USAGE}")),
+    })
+}
+
+fn inspect_lines(state: &PersistentSignerState, public_key: &[u8]) -> String {
+    format!(
+        "root={}\nheight={}\nleaf_count={}\nnext_leaf_index={}\nremaining={}\nused_basis_points={}\ngeneration={}\npublic_key={}\nsignature_bytes={}",
+        encode_hex_prefixed(&state.root),
+        state.height,
+        state.leaf_count(),
+        state.next_leaf_index,
+        state.remaining(),
+        state.used_basis_points(),
+        state.generation,
+        encode_hex_prefixed(public_key),
+        signature_size_bytes(state.height),
+    )
+}
+
+/// Run one CLI invocation. Returns the text to print on stdout, or an
+/// error message for stderr with a non-zero exit code.
+pub fn run(args: &[String]) -> Result<String, String> {
+    let Some(command) = args.first().map(|s| s.as_str()) else {
+        return Ok(USAGE.to_string());
+    };
+    let rest = &args[1..];
+    match command {
+        "help" | "--help" | "-h" => Ok(USAGE.to_string()),
+        "keygen" => {
+            let path = state_path(rest)?;
+            if path.exists() && !has_flag(rest, "--force") {
+                return Err(format!(
+                    "state file {} already exists; refusing to overwrite (use --force only if its leaves were never used)",
+                    path.display()
+                ));
+            }
+            let height = parse_height(rest, 8)?;
+            let seed = match flag(rest, "--seed-hex") {
+                Some(text) => parse_bytes32(text)?,
+                None => random_seed()?,
+            };
+            let signer =
+                PersistentSigner::create(&path, seed, height).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "created state={}\n{}\nwarning: state file contains the seed (private key); keep it secret and back it up without rollback",
+                path.display(),
+                inspect_lines(signer.state(), &signer.public_key())
+            ))
+        }
+        "inspect" => {
+            let path = state_path(rest)?;
+            let (signer, report) = PersistentSigner::load(&path).map_err(|e| e.to_string())?;
+            let mut out = inspect_lines(signer.state(), &signer.public_key());
+            out.push_str(&format!(
+                "\nhigh_water_mark_present={}",
+                report.high_water_mark_present
+            ));
+            if !report.high_water_mark_present {
+                out.push_str(
+                    "\nwarning: no high-water mark found; anti-rollback evidence is absent",
+                );
+            }
+            Ok(out)
+        }
+        "remaining" => {
+            let path = state_path(rest)?;
+            let (signer, _) = PersistentSigner::load(&path).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "remaining={}\nnext_leaf_index={}\nleaf_count={}",
+                signer.remaining(),
+                signer.next_leaf_index(),
+                signer.state().leaf_count()
+            ))
+        }
+        "intent-digest" => {
+            let data = match flag(rest, "--data-hex") {
+                Some(text) => decode_hex(text)?,
+                None => Vec::new(),
+            };
+            let intent = Intent {
+                chain_id: parse_u256(required_flag(rest, "--chain-id")?)?,
+                vault: parse_address(required_flag(rest, "--vault")?)?,
+                action: action_from_name(required_flag(rest, "--action")?)?,
+                target: parse_address(
+                    flag(rest, "--target").unwrap_or("0x0000000000000000000000000000000000000000"),
+                )?,
+                calldata_hash: calldata_hash(&data),
+                token: parse_address(
+                    flag(rest, "--token").unwrap_or("0x0000000000000000000000000000000000000000"),
+                )?,
+                amount: parse_u256(flag(rest, "--amount").unwrap_or("0"))?,
+                value: parse_u256(flag(rest, "--value").unwrap_or("0"))?,
+                nonce: parse_u256(flag(rest, "--nonce").unwrap_or("0"))?,
+                expiry: parse_u256(flag(rest, "--expiry").unwrap_or("0"))?,
+                algorithm_id: algorithm_id(),
+                verifier_version: VERIFIER_VERSION,
+                key_id: parse_bytes32(required_flag(rest, "--key-id")?)?,
+            };
+            intent.validate(Some(&data)).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "digest={}\ncalldata_hash={}\namount={}\nvalue={}",
+                encode_hex_prefixed(&intent.digest()),
+                encode_hex_prefixed(&intent.calldata_hash),
+                format_u256_decimal(intent.amount),
+                format_u256_decimal(intent.value),
+            ))
+        }
+        "sign-intent" => {
+            let path = state_path(rest)?;
+            let digest = parse_bytes32(required_flag(rest, "--digest-hex")?)?;
+            let (mut signer, _) = PersistentSigner::load(&path).map_err(|e| e.to_string())?;
+            let (leaf_index, signature) = signer.sign_next(&digest).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "leaf_index={}\nsignature={}\nremaining={}\nwarning: leaf {leaf_index} is burned even if the transaction reverts or is never included",
+                leaf_index,
+                encode_hex_prefixed(&signature),
+                signer.remaining(),
+            ))
+        }
+        "verify" => {
+            let public_key = decode_hex(required_flag(rest, "--public-key-hex")?)?;
+            let digest = parse_bytes32(required_flag(rest, "--digest-hex")?)?;
+            let signature = decode_hex(required_flag(rest, "--signature-hex")?)?;
+            if verify_hbs(&public_key, &digest, &signature) {
+                Ok("valid=true".to_string())
+            } else {
+                Err("valid=false".to_string())
+            }
+        }
+        "rotate-plan" => {
+            let path = state_path(rest)?;
+            let threshold = match flag(rest, "--threshold") {
+                Some(text) => text
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --threshold value {text:?}"))?,
+                None => 8,
+            };
+            let (signer, _) = PersistentSigner::load(&path).map_err(|e| e.to_string())?;
+            let plan = rotation_plan(signer.state(), threshold);
+            let action = match plan.action {
+                RotationAction::Ok => "ok",
+                RotationAction::RotateSoon => "rotate-soon",
+                RotationAction::RotateNow => "rotate-now",
+            };
+            Ok(format!(
+                "remaining={}\nleaf_count={}\nused_basis_points={}\naction={}\nsuggested_next_height={}",
+                plan.remaining,
+                plan.leaf_count,
+                plan.used_basis_points,
+                action,
+                plan.suggested_next_height
+            ))
+        }
+        "bench" => {
+            let height = parse_height(rest, 4)?;
+            let iterations = match flag(rest, "--iterations") {
+                Some(text) => text
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --iterations value {text:?}"))?,
+                None => 8,
+            };
+            let mut lines = Vec::new();
+            for row in parameter_table(&[2, 4, 6, 8, 10, 12]) {
+                lines.push(row.to_table_row());
+            }
+            // Deterministic benchmark seed: timing only, never a real key.
+            let reports =
+                benchmark_hbs([0x5a; 32], height, iterations).map_err(|e| e.to_string())?;
+            for report in &reports {
+                lines.push(report.to_table_row());
+            }
+            lines.push(format!(
+                "signature_bytes={} public_key_bytes={}",
+                signature_size_bytes(height),
+                crate::bench::public_key_size_bytes()
+            ));
+            Ok(lines.join("\n"))
+        }
+        other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hex::encode_hex;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    fn temp_state(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("qbc-cli-test-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("signer.state")
+    }
+
+    #[test]
+    fn keygen_sign_verify_flow() {
+        let path = temp_state("flow");
+        let path_text = path.to_string_lossy().to_string();
+        let seed_hex = encode_hex(&[11u8; 32]);
+        let created = run(&args(&[
+            "keygen",
+            "--state",
+            &path_text,
+            "--height",
+            "2",
+            "--seed-hex",
+            &seed_hex,
+        ]))
+        .unwrap();
+        assert!(created.contains("remaining=4"));
+        // Refuses to overwrite without --force.
+        assert!(run(&args(&[
+            "keygen",
+            "--state",
+            &path_text,
+            "--height",
+            "2",
+            "--seed-hex",
+            &seed_hex,
+        ]))
+        .is_err());
+
+        let digest = crate::keccak256(b"cli intent");
+        let signed = run(&args(&[
+            "sign-intent",
+            "--state",
+            &path_text,
+            "--digest-hex",
+            &encode_hex(&digest),
+        ]))
+        .unwrap();
+        assert!(signed.contains("leaf_index=0"));
+        assert!(signed.contains("remaining=3"));
+        let signature_hex = signed
+            .lines()
+            .find_map(|line| line.strip_prefix("signature="))
+            .unwrap()
+            .to_string();
+
+        let inspected = run(&args(&["inspect", "--state", &path_text])).unwrap();
+        let public_key_hex = inspected
+            .lines()
+            .find_map(|line| line.strip_prefix("public_key="))
+            .unwrap()
+            .to_string();
+        let verified = run(&args(&[
+            "verify",
+            "--public-key-hex",
+            &public_key_hex,
+            "--digest-hex",
+            &encode_hex(&digest),
+            "--signature-hex",
+            &signature_hex,
+        ]))
+        .unwrap();
+        assert_eq!(verified, "valid=true");
+        // Tampered digest must fail.
+        assert!(run(&args(&[
+            "verify",
+            "--public-key-hex",
+            &public_key_hex,
+            "--digest-hex",
+            &encode_hex(&crate::keccak256(b"other")),
+            "--signature-hex",
+            &signature_hex,
+        ]))
+        .is_err());
+
+        let remaining = run(&args(&["remaining", "--state", &path_text])).unwrap();
+        assert!(remaining.contains("remaining=3"));
+        let plan = run(&args(&[
+            "rotate-plan",
+            "--state",
+            &path_text,
+            "--threshold",
+            "3",
+        ]))
+        .unwrap();
+        assert!(plan.contains("action=rotate-now"));
+    }
+
+    #[test]
+    fn intent_digest_and_bench_and_help() {
+        let out = run(&args(&[
+            "intent-digest",
+            "--chain-id",
+            "97",
+            "--vault",
+            "0x1111111111111111111111111111111111111111",
+            "--action",
+            "withdraw-native",
+            "--target",
+            "0x2222222222222222222222222222222222222222",
+            "--amount",
+            "1000",
+            "--value",
+            "1000",
+            "--nonce",
+            "7",
+            "--expiry",
+            "1900000000",
+            "--key-id",
+            &encode_hex(&[0xbbu8; 32]),
+        ]))
+        .unwrap();
+        assert!(out.contains("digest=0x"));
+        assert!(run(&args(&["bench", "--height", "2", "--iterations", "2"]))
+            .unwrap()
+            .contains("hbs_verify"));
+        assert!(run(&args(&["help"])).unwrap().contains("USAGE"));
+        assert!(run(&args(&["nope"])).is_err());
+    }
+}

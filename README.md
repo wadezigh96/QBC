@@ -433,22 +433,20 @@ QBC will give BNB Chain builders an open-source, crypto-agile vault layer with p
 
 An experimental prototype now lives in this repository:
 
-- `src/QBCVault.sol` — persistent native/BEP-20 vault with signed-intent
-  binding, replay and expiry protection, a versioned verifier registry,
-  root-key rotation and revocation, timelocked policy changes, limited
-  AI-agent sessions, and delayed guardian recovery.
-- `src/QBCHBSVerifier.sol` — **QBC-HBS v0**, an original experimental
-  stateful hash-based signature verifier designed for this prototype from
-  first principles (one-time hash-chain leaves under a Merkle root). The
-  vault persists the next leaf index per root key and rejects reused,
-  out-of-order, and exhausted leaves. See `docs/QBC-HBS-V0.md` and the research roadmap in `docs/RESEARCH.md`.
+- [QBC-contracts](https://github.com/wadezigh96/QBC-contracts) — the
+  Solidity on-chain adapter: persistent native/BEP-20 vault with
+  signed-intent binding, replay and expiry protection, a versioned
+  verifier registry, root-key rotation and revocation, timelocked policy
+  changes, limited AI-agent sessions, delayed guardian recovery, and the
+  **QBC-HBS v0** verifier. See `docs/QBC-HBS-V0.md` and the research
+  roadmap in `docs/RESEARCH.md`.
 - `crates/qbc` — the **primary implementation**: QBC-HBS key generation,
   signing, and verification; persistent signer state with atomic saves and
   anti-rollback checks; typed intent builders; agent-session policy
   evaluation; research benchmarks; and the `qbc` CLI
   (`keygen`/`inspect`/`remaining`/`intent-digest`/`sign-intent`/`verify`/
   `rotate-plan`/`bench`). Solidity is only the on-chain adapter that BNB
-  EVM requires (vault + verifier contracts above).
+  EVM requires, kept in the separate QBC-contracts repository.
 - `clients/python` — secondary client with typed intent builders plus
   QBC-HBS key generation and signing, locked to the same golden vectors
   as the Rust core and the Solidity verifier.
@@ -466,7 +464,6 @@ quantum-proof.
 Run the tests:
 
 ```sh
-forge test
 cd clients/python && PYTHONPATH=src python3 -m unittest discover -s tests -v
 cd crates/qbc && cargo test && cargo fmt --check
 ```

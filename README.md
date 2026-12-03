@@ -428,3 +428,38 @@ I also have separate experimental work, including QPCL1 and its Zcash regtest ad
 BNB New L1 is being built for fast payments, private finance, and autonomous agents. Those use cases need authorization systems that remain credible over long time horizons.
 
 QBC will give BNB Chain builders an open-source, crypto-agile vault layer with post-quantum root authorization and tightly limited agent permissions. The requested **US$44,000 over five months** will fund a careful solo build: specification, verifier, vault, agent controls, SDK, testing, documentation, and a public demo.
+
+## Prototype Status
+
+An experimental prototype now lives in this repository:
+
+- `src/QBCVault.sol` — persistent native/BEP-20 vault with signed-intent
+  binding, replay and expiry protection, a versioned verifier registry,
+  root-key rotation and revocation, timelocked policy changes, limited
+  AI-agent sessions, and delayed guardian recovery.
+- `src/QBCHBSVerifier.sol` — **QBC-HBS v0**, an original experimental
+  stateful hash-based signature verifier designed for this prototype from
+  first principles (one-time hash-chain leaves under a Merkle root). The
+  vault persists the next leaf index per root key and rejects reused,
+  out-of-order, and exhausted leaves. See `docs/QBC-HBS-V0.md` and the research roadmap in `docs/RESEARCH.md`.
+- `clients/python` and `clients/rust` — typed intent builders plus QBC-HBS
+  key generation and signing, locked to the same golden vectors as the
+  Solidity verifier.
+
+**Important:** QBC-HBS v0 is an experiment based on hash preimage
+resistance. It is not a standardized or audited algorithm, is not proven
+quantum-proof forever, and must not secure real funds without independent
+cryptanalysis and audit. Tests also use a clearly named `MockVerifier`
+that is not post-quantum cryptography. A standardized verifier such as
+ML-DSA remains a possible future production option behind the same
+verifier seam, as described in the proposal above; it is not implemented
+in the current prototype. This prototype does not make BNB L1
+quantum-proof.
+
+Run the tests:
+
+```sh
+forge test
+cd clients/python && PYTHONPATH=src python3 -m unittest discover -s tests -v
+cd clients/rust && cargo test && cargo fmt --check
+```

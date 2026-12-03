@@ -1,12 +1,50 @@
-# QBC Rust Client (Prototype)
+# QBC Rust Core (Prototype)
 
-Typed QBC vault intents, ABI-compatible intent digest encoding, calldata
-payload building, and the original experimental **QBC-HBS v0** hash-based
-signer. No external dependencies; Keccak-256 is implemented locally.
+Rust is the **primary implementation language** of QBC. This crate owns:
 
-**Status:** experimental. QBC-HBS v0 is not standardized or audited and is
-not proven quantum-proof forever. The mock signer is not post-quantum
-cryptography. Do not secure real funds. See `../../docs/QBC-HBS-V0.md`.
+- **QBC-HBS v0** key generation, signing, and verification (the original
+  experimental hash-based signature scheme);
+- **persistent signer state** with atomic saves, a high-water-mark
+  anti-rollback check, and burn-before-release leaf handling
+  (`src/state.rs`);
+- typed vault intents, ABI-compatible digest encoding, and calldata
+  payload building (`src/lib.rs`);
+- **agent-session policy evaluation** mirroring the vault's rules
+  off-chain (`src/policy.rs`);
+- research benchmark helpers: signature sizes, verify/keygen hash
+  counts, calldata gas estimates, and measured timings
+  (`src/bench.rs`);
+- the **`qbc` CLI** (`src/cli.rs`, `src/main.rs`).
+
+Solidity remains only the on-chain adapter that BNB EVM requires: the
+vault contract and its signature verifier in `../../src`. Python is a
+secondary client locked to the same golden vectors. No external Rust
+dependencies; Keccak-256 is implemented locally.
+
+**Status:** experimental. QBC-HBS v0 is not standardized or audited and
+is not proven quantum-proof forever. The mock signer is not
+post-quantum cryptography. Do not secure real funds. See
+`../../docs/QBC-HBS-V0.md`.
+
+## CLI
+
+```sh
+cd clients/rust
+cargo run -- keygen --state ./signer.state --height 8
+cargo run -- inspect --state ./signer.state
+cargo run -- remaining --state ./signer.state
+cargo run -- sign-intent --state ./signer.state --digest-hex <64 hex>
+cargo run -- verify --public-key-hex <hex> --digest-hex <64 hex> --signature-hex <hex>
+cargo run -- rotate-plan --state ./signer.state --threshold 8
+cargo run -- bench --height 4 --iterations 8
+```
+
+The state file contains the seed (private key) and is written with
+`0600` permissions on Unix. Signing burns a one-time leaf in persisted
+state before releasing the signature; a signature in a reverted or
+unincluded transaction still burns its leaf. Never restore an old
+state backup over a newer one: the high-water-mark check rejects it,
+but copying only the state file to a new machine loses that evidence.
 
 ## Test
 
@@ -16,15 +54,14 @@ cargo test
 cargo fmt --check
 ```
 
-## Use
+## Library use
 
 ```rust
-use qbc_client::{QbcHbsKeyPair, QbcHbsSigner};
+use qbc_client::PersistentSigner;
 
-let keypair = QbcHbsKeyPair::from_seed(seed_32_bytes, 4)?; // seed = private key
-let mut signer = QbcHbsSigner::new(keypair); // persist signer.next_leaf_index()
-let signature = signer.sign_next(&intent.digest())?;
+let (mut signer, _report) = PersistentSigner::load(path)?;
+let (leaf_index, signature) = signer.sign_next(&intent.digest())?;
 ```
 
 Rotate to a fresh root key well before the tree is exhausted
-(`signer.remaining()`).
+(`signer.remaining()`, `qbc rotate-plan`).

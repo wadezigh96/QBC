@@ -442,9 +442,16 @@ An experimental prototype now lives in this repository:
   first principles (one-time hash-chain leaves under a Merkle root). The
   vault persists the next leaf index per root key and rejects reused,
   out-of-order, and exhausted leaves. See `docs/QBC-HBS-V0.md` and the research roadmap in `docs/RESEARCH.md`.
-- `clients/python` and `clients/rust` — typed intent builders plus QBC-HBS
-  key generation and signing, locked to the same golden vectors as the
-  Solidity verifier.
+- `clients/rust` — the **primary implementation**: QBC-HBS key generation,
+  signing, and verification; persistent signer state with atomic saves and
+  anti-rollback checks; typed intent builders; agent-session policy
+  evaluation; research benchmarks; and the `qbc` CLI
+  (`keygen`/`inspect`/`remaining`/`intent-digest`/`sign-intent`/`verify`/
+  `rotate-plan`/`bench`). Solidity is only the on-chain adapter that BNB
+  EVM requires (vault + verifier contracts above).
+- `clients/python` — secondary client with typed intent builders plus
+  QBC-HBS key generation and signing, locked to the same golden vectors
+  as the Rust core and the Solidity verifier.
 
 **Important:** QBC-HBS v0 is an experiment based on hash preimage
 resistance. It is not a standardized or audited algorithm, is not proven

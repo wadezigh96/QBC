@@ -1,0 +1,9 @@
+[package]
+name = "qbc-client"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Prototype Rust client for QBC vault intents (not for real funds)"
+publish = false
+
+[dependencies]

@@ -1,3 +1,5 @@
 # The Rust and Python code under clients/ is first-party QBC code, not
 # vendored or generated code. Count it in GitHub language statistics.
 clients/** linguist-vendored=false linguist-generated=false
+*.rs linguist-vendored=false linguist-generated=false
+*.py linguist-vendored=false linguist-generated=false

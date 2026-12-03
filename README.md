@@ -442,7 +442,7 @@ An experimental prototype now lives in this repository:
   first principles (one-time hash-chain leaves under a Merkle root). The
   vault persists the next leaf index per root key and rejects reused,
   out-of-order, and exhausted leaves. See `docs/QBC-HBS-V0.md` and the research roadmap in `docs/RESEARCH.md`.
-- `clients/rust` — the **primary implementation**: QBC-HBS key generation,
+- `crates/qbc` — the **primary implementation**: QBC-HBS key generation,
   signing, and verification; persistent signer state with atomic saves and
   anti-rollback checks; typed intent builders; agent-session policy
   evaluation; research benchmarks; and the `qbc` CLI
@@ -468,5 +468,5 @@ Run the tests:
 ```sh
 forge test
 cd clients/python && PYTHONPATH=src python3 -m unittest discover -s tests -v
-cd clients/rust && cargo test && cargo fmt --check
+cd crates/qbc && cargo test && cargo fmt --check
 ```

@@ -72,7 +72,7 @@ At height 4 a signature is 2,368 bytes; verification costs roughly
 
 - Solidity verifier: `src/QBCHBSVerifier.sol`
 - Python client: `clients/python` (`QBCHBSKeyPair`, `QBCHBSSigner`, `verify_hbs`)
-- Rust client: `clients/rust` (`QbcHbsKeyPair`, `QbcHbsSigner`, `verify_hbs`)
+- Rust client: `crates/qbc` (`QbcHbsKeyPair`, `QbcHbsSigner`, `verify_hbs`)
 
 All three are locked to the same golden vectors in tests: the fixed intent
 digest `0fb3a38c…01ae6` and, for seed `0x00..0x1f` at height 2, root

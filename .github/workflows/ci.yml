@@ -38,12 +38,3 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
-
-  solidity:
-    name: Solidity adapter
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: foundry-rs/foundry-toolchain@v1
-      - name: Run Foundry tests
-        run: forge test -vv

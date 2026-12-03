@@ -70,7 +70,7 @@ At height 4 a signature is 2,368 bytes; verification costs roughly
 
 ## Implementations
 
-- Solidity verifier: `src/QBCHBSVerifier.sol`
+- Solidity verifier: `src/QBCHBSVerifier.sol` in https://github.com/wadezigh96/QBC-contracts
 - Python client: `clients/python` (`QBCHBSKeyPair`, `QBCHBSSigner`, `verify_hbs`)
 - Rust client: `crates/qbc` (`QbcHbsKeyPair`, `QbcHbsSigner`, `verify_hbs`)
 

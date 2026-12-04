@@ -1,6 +1,6 @@
 # QBC-HBS Research Roadmap
 
-QBC-HBS v0 is an original experimental hash-based authorization scheme
+QBC-HBS v1 is an original experimental hash-based authorization scheme
 designed for this prototype. This roadmap describes how it can be
 researched and improved over time for the quantum era. Nothing here is a
 claim that QBC-HBS is standardized, audited, proven quantum-proof forever,
@@ -14,9 +14,12 @@ or safe for real funds today.
 2. Each one-time leaf signs at most one digest, ever, across all devices,
    backups, vaults, and transaction outcomes.
 3. The seed stays secret and is generated with a CSPRNG.
-4. The vault's persisted `nextLeafIndex` is authoritative; clients never
-   sign ahead of it.
-5. Domain separation strings prevent cross-protocol hash reuse.
+4. The vault's persisted `nextLeafIndex` high-water mark is authoritative
+   for reuse: indices below it are rejected, gaps from burned leaves are
+   accepted, and clients persist their next index before revealing a
+   signature.
+5. Domain separation strings and bound context (key identifier, leaf,
+   chain, step) prevent cross-protocol and cross-position hash reuse.
 
 If any assumption fails, the scheme must be treated as broken for affected
 keys and rotated or sunset.
@@ -42,8 +45,8 @@ both. Research tasks:
 
 - Client state persistence: atomic persist-before-reveal, encrypted state
   backup, monotonic counters in secure hardware where available.
-- Recovery from lost state without reuse (skip-ahead policies, vault-side
-  index as source of truth, guardian-assisted resync).
+- Recovery from lost state without reuse (skip-ahead is implemented
+  vault-side since v1; guardian-assisted resync remains future work).
 - Detection: monitoring for duplicate leaf indices on-chain and in mempools.
 - Burned-leaf accounting for reverted or unincluded transactions.
 

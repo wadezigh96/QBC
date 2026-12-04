@@ -67,16 +67,17 @@ pub fn measure<T, F: FnMut() -> T>(
     }
 }
 
-/// Exact QBC-HBS v0 signature size in bytes for a tree height:
+/// Exact QBC-HBS v1 signature size in bytes for a tree height:
 /// leaf index word + 67 revealed chain values + path offset word +
 /// path length word + `height` Merkle siblings.
 pub fn signature_size_bytes(height: u8) -> usize {
     (1 + CHAIN_COUNT + 1) * 32 + 32 + height as usize * 32
 }
 
-/// Public key size: ABI `(uint8 version, uint8 height, bytes32 root)`.
+/// Public key size: ABI `(uint8 version, uint8 height, bytes32
+/// key_identifier, bytes32 root)`.
 pub fn public_key_size_bytes() -> usize {
-    96
+    4 * 32
 }
 
 /// Number of leaves in a tree of the given height.
@@ -197,7 +198,7 @@ mod tests {
         assert_eq!(signature_size_bytes(0), 2240);
         assert_eq!(signature_size_bytes(2), 2304);
         assert_eq!(signature_size_bytes(10), 2560);
-        assert_eq!(public_key_size_bytes(), 96);
+        assert_eq!(public_key_size_bytes(), 128);
         assert_eq!(leaf_count(10), 1024);
         let (worst, expected) = verify_hash_count(10);
         assert_eq!(worst, 67 * 15 + 1 + 10);

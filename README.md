@@ -438,7 +438,7 @@ An experimental prototype now lives in this repository:
   signed-intent binding, replay and expiry protection, a versioned
   verifier registry, root-key rotation and revocation, timelocked policy
   changes, limited AI-agent sessions, delayed guardian recovery, and the
-  **QBC-HBS v0** verifier. See `docs/QBC-HBS-V0.md` and the research
+  **QBC-HBS v1** verifier. See `docs/QBC-HBS-V1.md` and the research
   roadmap in `docs/RESEARCH.md`.
 - `crates/qbc` — the **primary implementation**: QBC-HBS key generation,
   signing, and verification; persistent signer state with atomic saves and
@@ -451,7 +451,7 @@ An experimental prototype now lives in this repository:
   QBC-HBS key generation and signing, locked to the same golden vectors
   as the Rust core and the Solidity verifier.
 
-**Important:** QBC-HBS v0 is an experiment based on hash preimage
+**Important:** QBC-HBS v1 is an experiment based on hash preimage
 resistance. It is not a standardized or audited algorithm, is not proven
 quantum-proof forever, and must not secure real funds without independent
 cryptanalysis and audit. Tests also use a clearly named `MockVerifier`

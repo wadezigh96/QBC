@@ -98,7 +98,7 @@ class QBCHBSTests(unittest.TestCase):
         self.assertEqual(keypair.leaf_count, 4)
         self.assertEqual(
             keypair.root.hex(),
-            "5d23064eec7070f3f470dc3d49b87612238617f5c3b6417c0b770e3d7c068c9c",
+            "1b1b0e3afb60703c16a16dc6efa939a3b36b8cf94c5538dcc282bb8e75a72c38",
         )
         signer = QBCHBSSigner(keypair)
         digest = golden_intent().digest()
@@ -110,3 +110,30 @@ class QBCHBSTests(unittest.TestCase):
             signer.sign_next(digest)
         with self.assertRaises(ValueError):
             signer.sign_next(digest)
+
+    def test_hbs_v1_public_key_binds_key_identifier(self):
+        from qbc_client import QBCHBSKeyPair, QBCHBSSigner, verify_hbs
+
+        keypair = QBCHBSKeyPair.from_seed(bytes(range(32)), height=2)
+        public_key = keypair.public_key()
+        # v1 public key: (uint8 version=1, uint8 height,
+        # bytes32 key_identifier, bytes32 root), ABI-encoded.
+        self.assertEqual(len(public_key), 128)
+        self.assertEqual(int.from_bytes(public_key[0:32], "big"), 1)
+        self.assertEqual(int.from_bytes(public_key[32:64], "big"), 2)
+        self.assertEqual(public_key[64:96], keypair.key_identifier)
+        self.assertEqual(public_key[96:128], keypair.root)
+
+        digest = golden_intent().digest()
+        signature = QBCHBSSigner(keypair).sign_next(digest)
+        self.assertTrue(verify_hbs(public_key, digest, signature))
+
+        # The chain steps bind the key identifier: swapping in another
+        # key's identifier must break verification even with the same root.
+        other = QBCHBSKeyPair.from_seed(bytes([0xFF] * 32), height=2)
+        tampered = public_key[:64] + other.key_identifier + public_key[96:]
+        self.assertFalse(verify_hbs(tampered, digest, signature))
+
+        # The old v0 96-byte public key format is rejected, not reinterpreted.
+        old_format = (0).to_bytes(32, "big") + (2).to_bytes(32, "big") + keypair.root
+        self.assertFalse(verify_hbs(old_format, digest, signature))

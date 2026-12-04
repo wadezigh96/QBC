@@ -15,8 +15,10 @@
 //!   permissions on Unix. The checksum detects corruption; it is **not**
 //!   encryption. The seed in the state file is the private key.
 //!
-//! EXPERIMENTAL: QBC-HBS v0 is not standardized or audited. Do not secure
-//! real funds with this state format or signer.
+//! EXPERIMENTAL: QBC-HBS v1 is not standardized or audited. Do not secure
+//! real funds with this state format or signer. State files written for
+//! QBC-HBS v0 use older headers and fail closed on load; generate a fresh
+//! seed and tree instead of migrating them.
 
 use std::fmt;
 use std::fs;
@@ -27,9 +29,9 @@ use crate::hex::{decode_hex_exact, encode_hex};
 use crate::keccak::keccak256;
 use crate::{QbcHbsKeyPair, MAX_HEIGHT};
 
-const STATE_HEADER: &str = "QBC_HBS_STATE_V1";
-const HWM_HEADER: &str = "QBC_HBS_HWM_V1";
-const CHECKSUM_DOMAIN: &[u8] = b"QBC_HBS_STATE_CHECKSUM_V0";
+const STATE_HEADER: &str = "QBC_HBS_STATE_V2";
+const HWM_HEADER: &str = "QBC_HBS_HWM_V2";
+const CHECKSUM_DOMAIN: &[u8] = b"QBC_HBS_STATE_CHECKSUM_V1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateError {
@@ -136,7 +138,7 @@ impl PersistentSignerState {
         let corrupt = |message: &str| StateError::Corrupt(message.to_string());
         let mut lines = text.lines();
         if lines.next() != Some(STATE_HEADER) {
-            return Err(corrupt("missing QBC_HBS_STATE_V1 header"));
+            return Err(corrupt("missing QBC_HBS_STATE_V2 header"));
         }
         let mut seed = None;
         let mut height = None;
@@ -328,7 +330,7 @@ impl HighWaterMark {
         let corrupt = |message: &str| StateError::Corrupt(message.to_string());
         let mut lines = text.lines();
         if lines.next() != Some(HWM_HEADER) {
-            return Err(corrupt("missing QBC_HBS_HWM_V1 header"));
+            return Err(corrupt("missing QBC_HBS_HWM_V2 header"));
         }
         let mut root = None;
         let mut max_next_leaf_index = None;

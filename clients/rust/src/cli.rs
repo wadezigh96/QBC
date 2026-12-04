@@ -5,7 +5,7 @@
 //!
 //! Safety notes printed by the CLI itself: the state file contains the
 //! seed (private key), signing burns a one-time leaf before the
-//! signature is released, and QBC-HBS v0 is experimental and unaudited.
+//! signature is released, and QBC-HBS v1 is experimental and unaudited.
 
 use std::fs;
 use std::io::Read;
@@ -19,7 +19,7 @@ use crate::state::{rotation_plan, PersistentSigner, PersistentSignerState, Rotat
 use crate::{algorithm_id, calldata_hash, verify_hbs, Action, Intent, VERIFIER_VERSION};
 
 pub const USAGE: &str = "\
-qbc - QBC Rust core (experimental QBC-HBS v0; not audited; no real funds)
+qbc - QBC Rust core (experimental QBC-HBS v1; not audited; no real funds)
 
 USAGE:
   qbc keygen --state <path> [--height <1-16>] [--seed-hex <64 hex>] [--force]

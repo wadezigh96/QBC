@@ -13,6 +13,7 @@ jobs:
   rust:
     name: Rust core
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,9 +26,26 @@ jobs:
         working-directory: crates/qbc
         run: cargo test --locked
 
+  rust-client:
+    name: Rust client
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        working-directory: clients/rust
+        run: cargo fmt --check
+      - name: Run Rust client tests
+        working-directory: clients/rust
+        run: cargo test --locked
+
   python:
     name: Python client
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -1,6 +1,6 @@
 //! QBC Rust core: the primary implementation of QBC.
 //!
-//! Rust owns key generation and signing (QBC-HBS v1), persistent signer
+//! Rust owns key generation and signing (QBC-HBS v2), persistent signer
 //! state with anti-rollback protection, typed vault intents and digest
 //! encoding, agent-session policy evaluation, research benchmarks, and
 //! the `qbc` CLI. Solidity remains only the on-chain adapter that BNB
@@ -21,8 +21,8 @@ mod keccak;
 pub mod policy;
 pub mod state;
 pub use hbs::{
-    algorithm_id, verify_hbs, QbcHbsKeyPair, QbcHbsSigner, MAX_HEIGHT, PUBLIC_KEY_VERSION,
-    VERIFIER_VERSION,
+    algorithm_id, signature_randomizer, verify_hbs, QbcHbsKeyPair, QbcHbsSigner, MAX_HEIGHT,
+    PUBLIC_KEY_VERSION, VERIFIER_VERSION,
 };
 pub use keccak::keccak256;
 pub use policy::{

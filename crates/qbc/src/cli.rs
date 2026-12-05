@@ -5,7 +5,7 @@
 //!
 //! Safety notes printed by the CLI itself: the state file contains the
 //! seed (private key), signing burns a one-time leaf before the
-//! signature is released, and QBC-HBS v1 is experimental and unaudited.
+//! signature is released, and QBC-HBS v2 is experimental and unaudited.
 
 use std::fs;
 use std::io::Read;
@@ -19,10 +19,10 @@ use crate::state::{rotation_plan, PersistentSigner, PersistentSignerState, Rotat
 use crate::{algorithm_id, calldata_hash, verify_hbs, Action, Intent, VERIFIER_VERSION};
 
 pub const USAGE: &str = "\
-qbc - QBC Rust core (experimental QBC-HBS v1; not audited; no real funds)
+qbc - QBC Rust core (experimental QBC-HBS v2; not audited; no real funds)
 
 USAGE:
-  qbc keygen --state <path> [--height <1-16>] [--seed-hex <64 hex>] [--force]
+  qbc keygen --state <path> [--height <1-16>] [--force]
   qbc inspect --state <path>
   qbc remaining --state <path>
   qbc intent-digest --chain-id <n> --vault <addr> --action <name> \
@@ -69,13 +69,13 @@ fn state_path(args: &[String]) -> Result<PathBuf, String> {
     Ok(PathBuf::from(required_flag(args, "--state")?))
 }
 
-fn random_seed() -> Result<[u8; 32], String> {
-    let mut seed = [0u8; 32];
+fn random_32() -> Result<[u8; 32], String> {
+    let mut bytes = [0u8; 32];
     let mut file = fs::File::open("/dev/urandom")
-        .map_err(|e| format!("cannot open /dev/urandom for seed generation: {e}"))?;
-    file.read_exact(&mut seed)
-        .map_err(|e| format!("cannot read seed from /dev/urandom: {e}"))?;
-    Ok(seed)
+        .map_err(|e| format!("cannot open /dev/urandom for key generation: {e}"))?;
+    file.read_exact(&mut bytes)
+        .map_err(|e| format!("cannot read from /dev/urandom: {e}"))?;
+    Ok(bytes)
 }
 
 fn action_from_name(name: &str) -> Result<Action, String> {
@@ -97,8 +97,9 @@ fn action_from_name(name: &str) -> Result<Action, String> {
 
 fn inspect_lines(state: &PersistentSignerState, public_key: &[u8]) -> String {
     format!(
-        "root={}\nheight={}\nleaf_count={}\nnext_leaf_index={}\nremaining={}\nused_basis_points={}\ngeneration={}\npublic_key={}\nsignature_bytes={}",
+        "root={}\nkey_identifier={}\nheight={}\nleaf_count={}\nnext_leaf_index={}\nremaining={}\nused_basis_points={}\ngeneration={}\npublic_key={}\nsignature_bytes={}",
         encode_hex_prefixed(&state.root),
+        encode_hex_prefixed(&state.key_identifier),
         state.height,
         state.leaf_count(),
         state.next_leaf_index,
@@ -127,13 +128,24 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     path.display()
                 ));
             }
+            if has_flag(rest, "--seed-hex") {
+                return Err(
+                    "--seed-hex was removed: seeds must not travel through command-line arguments; keygen always uses the OS CSPRNG"
+                        .to_string(),
+                );
+            }
+            if path.exists() && has_flag(rest, "--force") {
+                // Explicit operator override: remove old state and its
+                // sidecar so create() starts from a clean pair.
+                let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(PersistentSignerState::high_water_mark_path(&path));
+            }
             let height = parse_height(rest, 8)?;
-            let seed = match flag(rest, "--seed-hex") {
-                Some(text) => parse_bytes32(text)?,
-                None => random_seed()?,
-            };
-            let signer =
-                PersistentSigner::create(&path, seed, height).map_err(|e| e.to_string())?;
+            // Seed and key identifier are independent CSPRNG output.
+            let seed = random_32()?;
+            let key_identifier = random_32()?;
+            let signer = PersistentSigner::create(&path, seed, key_identifier, height)
+                .map_err(|e| e.to_string())?;
             Ok(format!(
                 "created state={}\n{}\nwarning: state file contains the seed (private key); keep it secret and back it up without rollback",
                 path.display(),
@@ -148,11 +160,6 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 "\nhigh_water_mark_present={}",
                 report.high_water_mark_present
             ));
-            if !report.high_water_mark_present {
-                out.push_str(
-                    "\nwarning: no high-water mark found; anti-rollback evidence is absent",
-                );
-            }
             Ok(out)
         }
         "remaining" => {
@@ -294,19 +301,7 @@ mod tests {
     fn keygen_sign_verify_flow() {
         let path = temp_state("flow");
         let path_text = path.to_string_lossy().to_string();
-        let seed_hex = encode_hex(&[11u8; 32]);
-        let created = run(&args(&[
-            "keygen",
-            "--state",
-            &path_text,
-            "--height",
-            "2",
-            "--seed-hex",
-            &seed_hex,
-        ]))
-        .unwrap();
-        assert!(created.contains("remaining=4"));
-        // Refuses to overwrite without --force.
+        // Seeds must not travel through command-line arguments.
         assert!(run(&args(&[
             "keygen",
             "--state",
@@ -314,9 +309,14 @@ mod tests {
             "--height",
             "2",
             "--seed-hex",
-            &seed_hex,
+            &encode_hex(&[11u8; 32]),
         ]))
         .is_err());
+        let created = run(&args(&["keygen", "--state", &path_text, "--height", "2"])).unwrap();
+        assert!(created.contains("remaining=4"));
+        assert!(created.contains("key_identifier=0x"));
+        // Refuses to overwrite without --force.
+        assert!(run(&args(&["keygen", "--state", &path_text, "--height", "2"])).is_err());
 
         let digest = crate::keccak256(b"cli intent");
         let signed = run(&args(&[

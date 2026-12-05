@@ -1,7 +1,7 @@
 """Prototype Python client for QBC vault intents.
 
 EXPERIMENTAL: this package builds and hashes intents and implements the
-original QBC-HBS v1 hash-based signature experiment. QBC-HBS is not a
+original QBC-HBS v2 hash-based signature experiment. QBC-HBS is not a
 standardized or audited algorithm; the mock signer is not post-quantum
 cryptography. Do not use either to secure real funds.
 """
@@ -17,7 +17,10 @@ from .hbs import (
     PUBLIC_KEY_VERSION,
     VERIFIER_VERSION,
     QBCHBSKeyPair,
+    QBCHBSPersistentSigner,
     QBCHBSSigner,
+    signature_leaf_index,
+    signature_randomizer,
     verify_hbs,
 )
 
@@ -29,7 +32,10 @@ __all__ = [
     "keccak256",
     "mock_sign",
     "QBCHBSKeyPair",
+    "QBCHBSPersistentSigner",
     "QBCHBSSigner",
+    "signature_leaf_index",
+    "signature_randomizer",
     "verify_hbs",
     "ALGORITHM_ID",
     "PUBLIC_KEY_VERSION",

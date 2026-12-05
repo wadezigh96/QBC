@@ -1,4 +1,9 @@
-# QBC-HBS v1 — Experimental Hash-Based Authorization
+# QBC-HBS v1 — Experimental Hash-Based Authorization (superseded)
+
+> Superseded by QBC-HBS v2 (see `QBC-HBS-V2.md` and
+> `QBC-HBS-V2-SECURITY-ANALYSIS.md`). This document is kept as the record
+> of the v1 construction. v1 keys, signatures, and state files are
+> invalid under v2 and must not be migrated.
 
 QBC-HBS v1 is an original experimental signature construction designed for
 this prototype from first principles. It was not copied from another

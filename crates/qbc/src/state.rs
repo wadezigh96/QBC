@@ -8,17 +8,19 @@
 //!   signature is released, so a crash burns a leaf instead of reusing it.
 //! * Saves are atomic (write temp file, fsync, rename, fsync directory).
 //! * A sidecar high-water-mark file records the largest next-leaf index
-//!   ever saved for a root. Loading a state file whose index is below the
-//!   high-water mark fails closed with [`StateError::Rollback`].
+//!   ever saved for a root. Loading without the sidecar, or with an index
+//!   below the high-water mark, fails closed with
+//!   [`StateError::Rollback`]: copying only the state file must never
+//!   silently reuse leaves.
 //! * Saving over a newer on-disk state for the same root is refused.
 //! * Files carry a Keccak checksum and are created with `0600`
 //!   permissions on Unix. The checksum detects corruption; it is **not**
 //!   encryption. The seed in the state file is the private key.
 //!
-//! EXPERIMENTAL: QBC-HBS v1 is not standardized or audited. Do not secure
+//! EXPERIMENTAL: QBC-HBS v2 is not standardized or audited. Do not secure
 //! real funds with this state format or signer. State files written for
-//! QBC-HBS v0 use older headers and fail closed on load; generate a fresh
-//! seed and tree instead of migrating them.
+//! QBC-HBS v1 or v0 use older headers and fail closed on load; generate a
+//! fresh seed, identifier, and tree instead of migrating them.
 
 use std::fmt;
 use std::fs;
@@ -29,9 +31,9 @@ use crate::hex::{decode_hex_exact, encode_hex};
 use crate::keccak::keccak256;
 use crate::{QbcHbsKeyPair, MAX_HEIGHT};
 
-const STATE_HEADER: &str = "QBC_HBS_STATE_V2";
-const HWM_HEADER: &str = "QBC_HBS_HWM_V2";
-const CHECKSUM_DOMAIN: &[u8] = b"QBC_HBS_STATE_CHECKSUM_V1";
+const STATE_HEADER: &str = "QBC_HBS_STATE_V3";
+const HWM_HEADER: &str = "QBC_HBS_HWM_V3";
+const CHECKSUM_DOMAIN: &[u8] = b"QBC_HBS_STATE_CHECKSUM_V2";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateError {
@@ -78,6 +80,7 @@ fn checksum(canonical: &str) -> [u8; 32] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistentSignerState {
     pub seed: [u8; 32],
+    pub key_identifier: [u8; 32],
     pub height: u8,
     pub next_leaf_index: usize,
     /// Monotonic save counter; helps detect restored older files.
@@ -88,11 +91,12 @@ pub struct PersistentSignerState {
 impl PersistentSignerState {
     /// Create fresh state for a seed. Computes the Merkle root, which is
     /// exponential in `height`; keep heights modest for interactive use.
-    pub fn new(seed: [u8; 32], height: u8) -> Result<Self, StateError> {
-        let keypair = QbcHbsKeyPair::from_seed(seed, height)
+    pub fn new(seed: [u8; 32], key_identifier: [u8; 32], height: u8) -> Result<Self, StateError> {
+        let keypair = QbcHbsKeyPair::from_seed_and_identifier(seed, key_identifier, height)
             .map_err(|_| StateError::InvalidHeight(height))?;
         Ok(Self {
             seed,
+            key_identifier,
             height,
             next_leaf_index: 0,
             generation: 0,
@@ -117,8 +121,9 @@ impl PersistentSignerState {
 
     fn canonical(&self) -> String {
         format!(
-            "{STATE_HEADER}\nseed={}\nheight={}\nnext_leaf_index={}\ngeneration={}\nroot={}\n",
+            "{STATE_HEADER}\nseed={}\nkey_identifier={}\nheight={}\nnext_leaf_index={}\ngeneration={}\nroot={}\n",
             encode_hex(&self.seed),
+            encode_hex(&self.key_identifier),
             self.height,
             self.next_leaf_index,
             self.generation,
@@ -138,14 +143,16 @@ impl PersistentSignerState {
         let corrupt = |message: &str| StateError::Corrupt(message.to_string());
         let mut lines = text.lines();
         if lines.next() != Some(STATE_HEADER) {
-            return Err(corrupt("missing QBC_HBS_STATE_V2 header"));
+            return Err(corrupt("missing QBC_HBS_STATE_V3 header"));
         }
         let mut seed = None;
+        let mut key_identifier = None;
         let mut height = None;
         let mut next_leaf_index = None;
         let mut generation = None;
         let mut root = None;
         let mut stored_checksum = None;
+        let mut seen: Vec<&str> = Vec::new();
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -153,10 +160,20 @@ impl PersistentSignerState {
             let (key, value) = line
                 .split_once('=')
                 .ok_or_else(|| corrupt("line without key=value"))?;
+            if seen.contains(&key) {
+                return Err(StateError::Corrupt(format!("duplicate field {key}")));
+            }
+            seen.push(key);
             match key {
                 "seed" => {
                     seed =
                         Some(decode_hex_exact(value, "seed").map_err(|e| StateError::Corrupt(e))?)
+                }
+                "key_identifier" => {
+                    key_identifier = Some(
+                        decode_hex_exact(value, "key_identifier")
+                            .map_err(|e| StateError::Corrupt(e))?,
+                    )
                 }
                 "height" => {
                     height = Some(
@@ -194,6 +211,7 @@ impl PersistentSignerState {
         }
         let state = Self {
             seed: seed.ok_or_else(|| corrupt("missing seed"))?,
+            key_identifier: key_identifier.ok_or_else(|| corrupt("missing key_identifier"))?,
             height: height.ok_or_else(|| corrupt("missing height"))?,
             next_leaf_index: next_leaf_index.ok_or_else(|| corrupt("missing next_leaf_index"))?,
             generation: generation.ok_or_else(|| corrupt("missing generation"))?,
@@ -212,14 +230,16 @@ impl PersistentSignerState {
         Ok(state)
     }
 
-    /// Recompute the root from seed+height and confirm it matches.
-    /// Catches a state file whose seed was swapped under an old root.
+    /// Recompute the root from seed+identifier+height and confirm it
+    /// matches. Catches a state file whose seed or identifier was
+    /// swapped under an old root.
     pub fn validate_root(&self) -> Result<QbcHbsKeyPair, StateError> {
-        let keypair = QbcHbsKeyPair::from_seed(self.seed, self.height)
-            .map_err(|_| StateError::InvalidHeight(self.height))?;
+        let keypair =
+            QbcHbsKeyPair::from_seed_and_identifier(self.seed, self.key_identifier, self.height)
+                .map_err(|_| StateError::InvalidHeight(self.height))?;
         if keypair.root() != self.root {
             return Err(StateError::Corrupt(
-                "root does not match seed and height".to_string(),
+                "root does not match seed, identifier, and height".to_string(),
             ));
         }
         Ok(keypair)
@@ -277,19 +297,23 @@ impl PersistentSignerState {
         let text = fs::read_to_string(path).map_err(io_error)?;
         let state = Self::parse(&text)?;
         state.validate_root()?;
-        let hwm = HighWaterMark::load_if_present(path)?;
-        if let Some(hwm) = &hwm {
-            hwm.check_not_ahead(&state)?;
-        }
+        let hwm = HighWaterMark::load_if_present(path)?.ok_or_else(|| {
+            StateError::Rollback(
+                "high-water mark sidecar missing; refusing to load (possible rollback: copy the .hwm file with the state)"
+                    .to_string(),
+            )
+        })?;
+        hwm.check_not_ahead(&state)?;
         let report = LoadReport {
-            high_water_mark_present: hwm.is_some(),
+            high_water_mark_present: true,
         };
         Ok((state, report))
     }
 }
 
-/// What a load observed, so callers can warn when anti-rollback evidence
-/// is absent (for example after copying only the state file).
+/// What a load observed. Loading without the high-water-mark sidecar
+/// fails closed, so a successful load always reports it present; the
+/// field stays for callers that display anti-rollback evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoadReport {
     pub high_water_mark_present: bool,
@@ -330,12 +354,13 @@ impl HighWaterMark {
         let corrupt = |message: &str| StateError::Corrupt(message.to_string());
         let mut lines = text.lines();
         if lines.next() != Some(HWM_HEADER) {
-            return Err(corrupt("missing QBC_HBS_HWM_V2 header"));
+            return Err(corrupt("missing QBC_HBS_HWM_V3 header"));
         }
         let mut root = None;
         let mut max_next_leaf_index = None;
         let mut generation = None;
         let mut stored_checksum = None;
+        let mut seen: Vec<&str> = Vec::new();
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -343,6 +368,10 @@ impl HighWaterMark {
             let (key, value) = line
                 .split_once('=')
                 .ok_or_else(|| corrupt("hwm line without key=value"))?;
+            if seen.contains(&key) {
+                return Err(StateError::Corrupt(format!("duplicate hwm field {key}")));
+            }
+            seen.push(key);
             match key {
                 "root" => {
                     root =
@@ -490,8 +519,19 @@ pub struct PersistentSigner {
 
 impl PersistentSigner {
     /// Create a new signer and persist its initial state.
-    pub fn create(path: &Path, seed: [u8; 32], height: u8) -> Result<Self, StateError> {
-        let mut state = PersistentSignerState::new(seed, height)?;
+    pub fn create(
+        path: &Path,
+        seed: [u8; 32],
+        key_identifier: [u8; 32],
+        height: u8,
+    ) -> Result<Self, StateError> {
+        if path.exists() {
+            return Err(StateError::Io(format!(
+                "state file {} already exists; refusing to overwrite",
+                path.display()
+            )));
+        }
+        let mut state = PersistentSignerState::new(seed, key_identifier, height)?;
         let keypair = state.validate_root()?;
         state.save(path)?;
         Ok(Self {
@@ -538,7 +578,11 @@ impl PersistentSigner {
     /// Sign a digest with the next leaf. The leaf is burned in persisted
     /// state first; if persisting fails, no signature is released and the
     /// in-memory index stays advanced so this process cannot reuse it.
-    pub fn sign_next(&mut self, digest: &[u8; 32]) -> Result<(usize, Vec<u8>), StateError> {
+    pub fn sign_next_with_randomizer(
+        &mut self,
+        digest: &[u8; 32],
+        randomizer: &[u8; 32],
+    ) -> Result<(usize, Vec<u8>), StateError> {
         if self.state.remaining() == 0 {
             return Err(StateError::Exhausted);
         }
@@ -547,9 +591,16 @@ impl PersistentSigner {
         self.state.save(&self.path)?;
         let signature = self
             .keypair
-            .sign_leaf(digest, leaf_index)
+            .sign_leaf(digest, leaf_index, randomizer)
             .map_err(|message| StateError::Corrupt(message.to_string()))?;
         Ok((leaf_index, signature))
+    }
+
+    /// Sign with a fresh CSPRNG randomizer.
+    pub fn sign_next(&mut self, digest: &[u8; 32]) -> Result<(usize, Vec<u8>), StateError> {
+        let randomizer =
+            crate::hbs::random_32().map_err(|message| StateError::Io(message.to_string()))?;
+        self.sign_next_with_randomizer(digest, &randomizer)
     }
 }
 
@@ -570,7 +621,7 @@ mod tests {
     fn persistent_signer_burns_leaf_before_release_and_reloads() {
         let path = temp_state_path("burn");
         let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let mut signer = PersistentSigner::create(&path, seed, 2).unwrap();
+        let mut signer = PersistentSigner::create(&path, seed, [0x20; 32], 2).unwrap();
         let public_key = signer.public_key();
         let digest = keccak256(b"intent");
         let (leaf, signature) = signer.sign_next(&digest).unwrap();
@@ -588,7 +639,7 @@ mod tests {
     fn rollback_to_old_state_file_is_rejected() {
         let path = temp_state_path("rollback");
         let seed = [7u8; 32];
-        let mut signer = PersistentSigner::create(&path, seed, 2).unwrap();
+        let mut signer = PersistentSigner::create(&path, seed, [0x20; 32], 2).unwrap();
         let stale_copy = fs::read_to_string(&path).unwrap();
         signer.sign_next(&keccak256(b"a")).unwrap();
         signer.sign_next(&keccak256(b"b")).unwrap();
@@ -605,7 +656,7 @@ mod tests {
     #[test]
     fn corrupted_state_is_rejected() {
         let path = temp_state_path("corrupt");
-        let mut state = PersistentSignerState::new([9u8; 32], 2).unwrap();
+        let mut state = PersistentSignerState::new([9u8; 32], [0x20; 32], 2).unwrap();
         state.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         fs::write(&path, text.replace("height=2", "height=3")).unwrap();
@@ -617,7 +668,7 @@ mod tests {
 
     #[test]
     fn rotation_plan_thresholds() {
-        let mut state = PersistentSignerState::new([3u8; 32], 3).unwrap();
+        let mut state = PersistentSignerState::new([3u8; 32], [0x20; 32], 3).unwrap();
         assert_eq!(rotation_plan(&state, 1).action, RotationAction::Ok);
         state.next_leaf_index = 6;
         assert_eq!(rotation_plan(&state, 1).action, RotationAction::RotateSoon);

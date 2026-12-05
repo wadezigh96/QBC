@@ -1,6 +1,6 @@
 [package]
 name = "qbc-client"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "QBC Rust core: QBC-HBS signer, persistent state, vault intents, agent policy, CLI (experimental; not for real funds)"

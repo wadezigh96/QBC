@@ -67,11 +67,11 @@ pub fn measure<T, F: FnMut() -> T>(
     }
 }
 
-/// Exact QBC-HBS v1 signature size in bytes for a tree height:
-/// leaf index word + 67 revealed chain values + path offset word +
-/// path length word + `height` Merkle siblings.
+/// Exact QBC-HBS v2 signature size in bytes for a tree height:
+/// leaf index word + randomizer word + 67 revealed chain values + path
+/// offset word + path length word + `height` Merkle siblings.
 pub fn signature_size_bytes(height: u8) -> usize {
-    (1 + CHAIN_COUNT + 1) * 32 + 32 + height as usize * 32
+    (1 + 1 + CHAIN_COUNT + 1) * 32 + 32 + height as usize * 32
 }
 
 /// Public key size: ABI `(uint8 version, uint8 height, bytes32
@@ -85,13 +85,13 @@ pub fn leaf_count(height: u8) -> usize {
     1usize << height
 }
 
-/// Hash evaluations a verifier performs: completing 67 chains, one leaf
-/// hash, and `height` Merkle node hashes. Returns `(worst_case,
-/// expected)` where expected assumes uniform digest nibbles (average
-/// remaining chain length 7.5 steps).
+/// Hash evaluations a verifier performs: one message hash, completing
+/// 67 chains, one leaf hash, and `height` Merkle node hashes. Returns
+/// `(worst_case, expected)` where expected assumes uniform message-hash
+/// nibbles (average remaining chain length 7.5 steps).
 pub fn verify_hash_count(height: u8) -> (usize, f64) {
-    let worst = CHAIN_COUNT * CHAIN_STEPS as usize + 1 + height as usize;
-    let expected = CHAIN_COUNT as f64 * (CHAIN_STEPS as f64 / 2.0) + 1.0 + height as f64;
+    let worst = CHAIN_COUNT * CHAIN_STEPS as usize + 2 + height as usize;
+    let expected = CHAIN_COUNT as f64 * (CHAIN_STEPS as f64 / 2.0) + 2.0 + height as f64;
     (worst, expected)
 }
 
@@ -166,9 +166,9 @@ pub fn benchmark_hbs(
     iterations: usize,
 ) -> Result<Vec<BenchReport>, &'static str> {
     let keygen = measure("hbs_keygen", 1, || {
-        QbcHbsKeyPair::from_seed(seed, height).map(|kp| kp.root())
+        QbcHbsKeyPair::from_seed_and_identifier(seed, [0x5b; 32], height).map(|kp| kp.root())
     });
-    let keypair = QbcHbsKeyPair::from_seed(seed, height)?;
+    let keypair = QbcHbsKeyPair::from_seed_and_identifier(seed, [0x5b; 32], height)?;
     let public_key = keypair.public_key();
     let rounds = iterations.min(keypair.leaf_count()).max(1);
     let digest = crate::keccak256(b"qbc benchmark digest");
@@ -194,15 +194,15 @@ mod tests {
 
     #[test]
     fn size_and_hash_figures_are_exact() {
-        // (1 + 67 + 1) * 32 + 32 + height * 32
-        assert_eq!(signature_size_bytes(0), 2240);
-        assert_eq!(signature_size_bytes(2), 2304);
-        assert_eq!(signature_size_bytes(10), 2560);
+        // (1 + 1 + 67 + 1) * 32 + 32 + height * 32
+        assert_eq!(signature_size_bytes(0), 2272);
+        assert_eq!(signature_size_bytes(2), 2336);
+        assert_eq!(signature_size_bytes(10), 2592);
         assert_eq!(public_key_size_bytes(), 128);
         assert_eq!(leaf_count(10), 1024);
         let (worst, expected) = verify_hash_count(10);
-        assert_eq!(worst, 67 * 15 + 1 + 10);
-        assert!((expected - (67.0 * 7.5 + 11.0)).abs() < f64::EPSILON);
+        assert_eq!(worst, 67 * 15 + 2 + 10);
+        assert!((expected - (67.0 * 7.5 + 12.0)).abs() < f64::EPSILON);
         assert_eq!(calldata_gas_estimate(&[0, 1, 0, 255]), 4 + 16 + 4 + 16);
     }
 

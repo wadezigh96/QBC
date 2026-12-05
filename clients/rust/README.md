@@ -2,7 +2,7 @@
 
 Rust is the **primary implementation language** of QBC. This crate owns:
 
-- **QBC-HBS v1** key generation, signing, and verification (the original
+- **QBC-HBS v2** key generation, signing, and verification (the original
   experimental hash-based signature scheme);
 - **persistent signer state** with atomic saves, a high-water-mark
   anti-rollback check, and burn-before-release leaf handling
@@ -21,10 +21,10 @@ vault contract and its signature verifier in `../../src`. Python is a
 secondary client locked to the same golden vectors. No external Rust
 dependencies; Keccak-256 is implemented locally.
 
-**Status:** experimental. QBC-HBS v1 is not standardized or audited and
+**Status:** experimental. QBC-HBS v2 is not standardized or audited and
 is not proven quantum-proof forever. The mock signer is not
 post-quantum cryptography. Do not secure real funds. See
-`../../docs/QBC-HBS-V1.md`.
+`../../docs/QBC-HBS-V2.md`.
 
 ## CLI
 

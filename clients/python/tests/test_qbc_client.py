@@ -94,11 +94,13 @@ class QBCHBSTests(unittest.TestCase):
     def test_hbs_sign_verify_and_state(self):
         from qbc_client import QBCHBSKeyPair, QBCHBSSigner, verify_hbs
 
-        keypair = QBCHBSKeyPair.from_seed(bytes(range(32)), height=2)
+        keypair = QBCHBSKeyPair.from_seed_and_identifier(
+            bytes(range(32)), bytes(range(32, 64)), height=2
+        )
         self.assertEqual(keypair.leaf_count, 4)
         self.assertEqual(
             keypair.root.hex(),
-            "1b1b0e3afb60703c16a16dc6efa939a3b36b8cf94c5538dcc282bb8e75a72c38",
+            "65e2fa34f1a9ffe7b4334e349057b72ad88c12c6052ee7cb4d8dfa2070df53e2",
         )
         signer = QBCHBSSigner(keypair)
         digest = golden_intent().digest()
@@ -111,15 +113,17 @@ class QBCHBSTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             signer.sign_next(digest)
 
-    def test_hbs_v1_public_key_binds_key_identifier(self):
+    def test_hbs_v2_public_key_binds_key_identifier(self):
         from qbc_client import QBCHBSKeyPair, QBCHBSSigner, verify_hbs
 
-        keypair = QBCHBSKeyPair.from_seed(bytes(range(32)), height=2)
+        keypair = QBCHBSKeyPair.from_seed_and_identifier(
+            bytes(range(32)), bytes(range(32, 64)), height=2
+        )
         public_key = keypair.public_key()
-        # v1 public key: (uint8 version=1, uint8 height,
+        # v2 public key: (uint8 version=2, uint8 height,
         # bytes32 key_identifier, bytes32 root), ABI-encoded.
         self.assertEqual(len(public_key), 128)
-        self.assertEqual(int.from_bytes(public_key[0:32], "big"), 1)
+        self.assertEqual(int.from_bytes(public_key[0:32], "big"), 2)
         self.assertEqual(int.from_bytes(public_key[32:64], "big"), 2)
         self.assertEqual(public_key[64:96], keypair.key_identifier)
         self.assertEqual(public_key[96:128], keypair.root)
@@ -130,7 +134,9 @@ class QBCHBSTests(unittest.TestCase):
 
         # The chain steps bind the key identifier: swapping in another
         # key's identifier must break verification even with the same root.
-        other = QBCHBSKeyPair.from_seed(bytes([0xFF] * 32), height=2)
+        other = QBCHBSKeyPair.from_seed_and_identifier(
+            bytes(range(32)), bytes(range(64, 96)), height=2
+        )
         tampered = public_key[:64] + other.key_identifier + public_key[96:]
         self.assertFalse(verify_hbs(tampered, digest, signature))
 

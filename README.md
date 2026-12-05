@@ -186,6 +186,10 @@ Deliverables:
 - Gas and calldata benchmark plan.
 - Vault intent format and replay-protection specification.
 - Initial verifier interface design.
+- A working hash-based reference implementation (PQVault Lab, already
+  public) demonstrating the intent format, fail-closed signer state, and
+  vault authorization end-to-end ahead of the ML-DSA track, with gas and
+  calldata measurements feeding the benchmark plan.
 
 Acceptance criteria:
 
@@ -450,6 +454,19 @@ An experimental prototype now lives in this repository:
 - `clients/python` — secondary client with typed intent builders plus
   QBC-HBS key generation and signing, locked to the same golden vectors
   as the Rust core and the Solidity verifier.
+- [pq-vault](https://github.com/wadezigh96/pq-vault) — **PQVault Lab**: an
+  independent second hash-based implementation, built as a conservative
+  cross-check of the same design space. Winternitz hash chains (w=16,
+  67 chains) over a height-10 Merkle tree, SHA-256 only, a fail-closed
+  stateful Python signer, and a standalone EVM vault whose withdrawals
+  and root rotations are authorized solely by scheme signatures
+  (spent-leaf bitmap on-chain; the deployer EOA cannot move funds). It
+  ships 14 Python tests — including chain-climbing forgery and
+  cross-context replay attacks — 5 Foundry end-to-end tests, and a
+  written self-audit under the same honesty rules as this repo:
+  experimental, unaudited, not for real funds. Inside QBC it is the
+  reference construction for the hash-based verifier lane; see
+  `docs/PQVAULT.md` for how it maps onto the verifier-registry design.
 
 **Important:** QBC-HBS v2 is an experiment based on hash preimage
 resistance. It is not a standardized or audited algorithm, is not proven

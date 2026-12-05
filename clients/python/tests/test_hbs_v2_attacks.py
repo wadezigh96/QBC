@@ -199,6 +199,109 @@ class V2AttackTests(unittest.TestCase):
             self.assertEqual(signer.next_leaf_index, 0)
             self.assertEqual(QBCHBSPersistentSigner.load(path).next_leaf_index, 0)
 
+    def test_external_vault_mark_prevents_restored_backup_leaf_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.txt")
+            signer = QBCHBSPersistentSigner.create(path, SEED, IDENTIFIER, 2)
+            public_key = signer.public_key()
+            with open(path, "rb") as handle:
+                stale_state = handle.read()
+            with open(path + ".hwm", "rb") as handle:
+                stale_hwm = handle.read()
+            signer.sign_next_with_randomizer(DIGEST, RANDOMIZER)
+            signer.sign_next_with_randomizer(DIGEST, bytes(range(192, 224)))
+            with open(path, "wb") as handle:
+                handle.write(stale_state)
+            with open(path + ".hwm", "wb") as handle:
+                handle.write(stale_hwm)
+            restored = QBCHBSPersistentSigner.load(path)
+            self.assertEqual(restored.next_leaf_index, 0)
+            leaf, signature = restored.sign_next_with_randomizer(
+                DIGEST, RANDOMIZER, external_next_leaf_index=2
+            )
+            self.assertEqual(leaf, 2)
+            self.assertTrue(verify_hbs(public_key, DIGEST, signature))
+            self.assertEqual(QBCHBSPersistentSigner.load(path).next_leaf_index, 3)
+            self.assertEqual(restored.apply_external_mark(1), 3)
+            leaf, _ = restored.sign_next_with_randomizer(
+                DIGEST, bytes(range(192, 224))
+            )
+            self.assertEqual(leaf, 3)
+            with self.assertRaisesRegex(ValueError, "external mark"):
+                restored.sign_next_with_randomizer(
+                    DIGEST, RANDOMIZER, external_next_leaf_index=4
+                )
+            self.assertEqual(restored.next_leaf_index, 4)
+
+    def test_external_mark_skip_ahead_is_persisted_before_signing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.txt")
+            signer = QBCHBSPersistentSigner.create(path, SEED, IDENTIFIER, 2)
+            self.assertEqual(signer.apply_external_mark(3), 3)
+            self.assertEqual(QBCHBSPersistentSigner.load(path).next_leaf_index, 3)
+            with self.assertRaisesRegex(ValueError, "external mark"):
+                signer.apply_external_mark(4)
+            self.assertEqual(signer.next_leaf_index, 3)
+            with self.assertRaises(ValueError):
+                signer.apply_external_mark(-1)
+            with self.assertRaises(ValueError):
+                signer.apply_external_mark(True)
+
+    def test_deterministic_malformed_inputs_are_rejected(self):
+        # Differential fuzz seed shared with Rust and Solidity tests:
+        # LCG state 0x12345678, multiplier 1664525, increment 1013904223.
+        keypair = QBCHBSKeyPair.from_seed_and_identifier(SEED, IDENTIFIER, 2)
+        public_key = keypair.public_key()
+        signature = QBCHBSSigner(keypair).sign_next_with_randomizer(
+            DIGEST, RANDOMIZER
+        )
+        self.assertTrue(verify_hbs(public_key, DIGEST, signature))
+
+        def mutated(data, position, value=None, mask=None):
+            out = bytearray(data)
+            if mask is not None:
+                out[position] ^= mask
+            else:
+                out[position] = value
+            return bytes(out)
+
+        self.assertFalse(verify_hbs(public_key, DIGEST, mutated(signature, 31, 4)))
+        self.assertFalse(verify_hbs(public_key, DIGEST, mutated(signature, 0, 0x80)))
+        self.assertFalse(
+            verify_hbs(public_key, DIGEST, mutated(signature, 69 * 32 + 31, mask=1))
+        )
+        self.assertFalse(
+            verify_hbs(public_key, DIGEST, mutated(signature, 70 * 32 + 31, 3))
+        )
+        self.assertFalse(verify_hbs(public_key, DIGEST, signature[:-1]))
+        self.assertFalse(verify_hbs(public_key, DIGEST, signature + b"\x00"))
+        for height in (0, 1, 3, 17, 255):
+            self.assertFalse(
+                verify_hbs(mutated(public_key, 63, height), DIGEST, signature)
+            )
+        self.assertFalse(verify_hbs(public_key[:127], DIGEST, signature))
+        self.assertFalse(verify_hbs(public_key + b"\x00", DIGEST, signature))
+
+        state = 0x12345678
+        for _ in range(32):
+            state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
+            position = state % len(signature)
+            mask = 1 + ((state >> 16) % 255)
+            self.assertFalse(
+                verify_hbs(
+                    public_key, DIGEST, mutated(signature, position, mask=mask)
+                )
+            )
+        for _ in range(32):
+            state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
+            position = state % len(public_key)
+            mask = 1 + ((state >> 16) % 255)
+            self.assertFalse(
+                verify_hbs(
+                    mutated(public_key, position, mask=mask), DIGEST, signature
+                )
+            )
+
     def test_state_file_format_is_exact(self):
         from qbc_client.hbs import _checksum
 

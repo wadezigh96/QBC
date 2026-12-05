@@ -1,9 +1,10 @@
 # QBC-HBS v0 — Superseded
 
-QBC-HBS v0 is **superseded by QBC-HBS v1** (`QBC-HBS-V1.md`). Do not use
-v0 keys, signatures, or signer state files with v1 code; the construction
-changed incompatibly and old formats are rejected, not reinterpreted.
-Generate a fresh seed and tree.
+QBC-HBS v0 is **superseded by QBC-HBS v2** (`QBC-HBS-V2.md`), through
+the intermediate v1 (`QBC-HBS-V1.md`). Do not use v0 keys, signatures, or
+signer state files with current code; the construction changed
+incompatibly and old formats are rejected, not reinterpreted. Generate a
+fresh seed, identifier, and tree.
 
 Why v0 was replaced, after public review of the QBC proposal:
 
@@ -32,5 +33,5 @@ Merkle node `keccak256("QBC_HBS_NODE_V0" || left || right)`; public key
 `keccak256("QBC-HBS-V0")`, verifier version 1; vault required
 `leafIndex == nextLeafIndex`.
 
-QBC-HBS remains an original experiment in both versions: not standardized,
+QBC-HBS remains an original experiment in all versions: not standardized,
 not audited, not proven quantum-proof forever, and not for real funds.

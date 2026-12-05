@@ -316,6 +316,21 @@ class QBCHBSKeyPair:
         return encode_signature(leaf_index, randomizer, revealed, path)
 
 
+def _validate_external_mark(external_next_leaf_index: int, leaf_count: int) -> int:
+    if isinstance(external_next_leaf_index, bool) or not isinstance(
+        external_next_leaf_index, int
+    ):
+        raise ValueError("external mark must be an int")
+    if external_next_leaf_index < 0:
+        raise ValueError("external mark must not be negative")
+    if external_next_leaf_index >= leaf_count:
+        raise ValueError(
+            f"external mark {external_next_leaf_index} is at or beyond "
+            f"leaf count {leaf_count}: tree exhausted, rotate to a new root key"
+        )
+    return external_next_leaf_index
+
+
 class QBCHBSSigner:
     """In-memory signer that hands out leaves in order, exactly once each.
 
@@ -342,11 +357,33 @@ class QBCHBSSigner:
     def remaining(self) -> int:
         return self.keypair.leaf_count - self._next_leaf_index
 
-    def sign_next_with_randomizer(self, digest: bytes, randomizer: bytes) -> bytes:
+    def apply_external_mark(self, external_next_leaf_index: int) -> int:
+        """Apply an external monotonic anchor (vault ``nextLeafIndex``
+        read by the caller from a trusted chain source). Skips forward
+        only; never moves backward. A mark at or beyond the leaf count
+        fails closed. This in-memory signer persists nothing, so prefer
+        QBCHBSPersistentSigner for real state handling. Local code cannot
+        prove the mark is authentic.
+        """
+        mark = _validate_external_mark(
+            external_next_leaf_index, self.keypair.leaf_count
+        )
+        if mark > self._next_leaf_index:
+            self._next_leaf_index = mark
+        return self._next_leaf_index
+
+    def sign_next_with_randomizer(
+        self,
+        digest: bytes,
+        randomizer: bytes,
+        external_next_leaf_index: int | None = None,
+    ) -> bytes:
         if len(digest) != 32:
             raise ValueError("digest must be exactly 32 bytes")
         if len(randomizer) != 32:
             raise ValueError("randomizer must be exactly 32 bytes")
+        if external_next_leaf_index is not None:
+            self.apply_external_mark(external_next_leaf_index)
         if self.remaining <= 0:
             raise ValueError("QBC-HBS tree exhausted: rotate to a new root key")
         # Burn the leaf in memory before signing: a failure after this
@@ -355,8 +392,14 @@ class QBCHBSSigner:
         self._next_leaf_index += 1
         return self.keypair._sign_leaf(digest, leaf_index, randomizer)
 
-    def sign_next(self, digest: bytes) -> bytes:
-        return self.sign_next_with_randomizer(digest, secrets.token_bytes(32))
+    def sign_next(
+        self, digest: bytes, external_next_leaf_index: int | None = None
+    ) -> bytes:
+        return self.sign_next_with_randomizer(
+            digest,
+            secrets.token_bytes(32),
+            external_next_leaf_index=external_next_leaf_index,
+        )
 
 
 def _checksum(canonical: str) -> bytes:
@@ -478,20 +521,54 @@ class QBCHBSPersistentSigner:
         signer._save()
         return signer
 
-    @classmethod
-    def load(cls, path: str) -> "QBCHBSPersistentSigner":
-        with open(path, "r", encoding="utf-8") as handle:
-            fields = _parse_fields(handle.read(), _STATE_HEADER)
+
+    @staticmethod
+    def _parse_state_text(
+        text: str,
+    ) -> tuple[bytes, bytes, int, int, int, bytes]:
+        """Parse and checksum-check signer state text.
+
+        Returns ``(seed, key_identifier, height, next_leaf_index,
+        generation, root)``. Shared by load and save so the on-disk
+        format cannot drift between them.
+        """
+        fields = _parse_fields(text, _STATE_HEADER)
         try:
             seed = bytes.fromhex(fields["seed"])
             key_identifier = bytes.fromhex(fields["key_identifier"])
             height = _parse_uint(fields["height"], "height")
-            next_leaf_index = _parse_uint(fields["next_leaf_index"], "next_leaf_index")
+            next_leaf_index = _parse_uint(
+                fields["next_leaf_index"], "next_leaf_index"
+            )
             generation = _parse_uint(fields["generation"], "generation")
             root = bytes.fromhex(fields["root"])
             stored_checksum = bytes.fromhex(fields["checksum"])
         except (KeyError, ValueError) as error:
             raise ValueError(f"corrupt state: {error}") from error
+        canonical = (
+            f"{_STATE_HEADER}\n"
+            f"seed={seed.hex()}\n"
+            f"key_identifier={key_identifier.hex()}\n"
+            f"height={height}\n"
+            f"next_leaf_index={next_leaf_index}\n"
+            f"generation={generation}\n"
+            f"root={root.hex()}\n"
+        )
+        if not hmac.compare_digest(_checksum(canonical), stored_checksum):
+            raise ValueError("corrupt state: checksum mismatch")
+        return seed, key_identifier, height, next_leaf_index, generation, root
+
+    @classmethod
+    def load(cls, path: str) -> "QBCHBSPersistentSigner":
+        with open(path, "r", encoding="utf-8") as handle:
+            (
+                seed,
+                key_identifier,
+                height,
+                next_leaf_index,
+                generation,
+                root,
+            ) = cls._parse_state_text(handle.read())
         signer = cls.__new__(cls)
         signer._path = path
         signer._seed = seed
@@ -500,8 +577,6 @@ class QBCHBSPersistentSigner:
         signer._next_leaf_index = next_leaf_index
         signer._generation = generation
         signer._root = root
-        if not hmac.compare_digest(_checksum(signer._canonical()), stored_checksum):
-            raise ValueError("corrupt state: checksum mismatch")
         if height < 1 or height > MAX_HEIGHT:
             raise ValueError(f"height must be between 1 and {MAX_HEIGHT}")
         if next_leaf_index < 0 or next_leaf_index > (1 << height):
@@ -593,23 +668,17 @@ class QBCHBSPersistentSigner:
     def _save(self) -> None:
         if os.path.exists(self._path):
             with open(self._path, "r", encoding="utf-8") as handle:
-                fields = _parse_fields(handle.read(), _STATE_HEADER)
-            existing = QBCHBSPersistentSigner.__new__(QBCHBSPersistentSigner)
-            existing._seed = bytes.fromhex(fields["seed"])
-            existing._key_identifier = bytes.fromhex(fields["key_identifier"])
-            existing._height = _parse_uint(fields["height"], "height")
-            existing._next_leaf_index = _parse_uint(
-                fields["next_leaf_index"], "next_leaf_index"
-            )
-            existing._generation = _parse_uint(fields["generation"], "generation")
-            existing._root = bytes.fromhex(fields["root"])
-            if not hmac.compare_digest(
-                _checksum(existing._canonical()), bytes.fromhex(fields["checksum"])
-            ):
-                raise ValueError("corrupt state: checksum mismatch")
-            if hmac.compare_digest(existing._root, self._root) and (
-                existing._next_leaf_index > self._next_leaf_index
-                or existing._generation > self._generation
+                (
+                    _seed,
+                    _key_identifier,
+                    _height,
+                    existing_next_leaf_index,
+                    existing_generation,
+                    existing_root,
+                ) = self._parse_state_text(handle.read())
+            if hmac.compare_digest(existing_root, self._root) and (
+                existing_next_leaf_index > self._next_leaf_index
+                or existing_generation > self._generation
             ):
                 raise ValueError("state rollback detected: on-disk state is newer")
         hwm = self._load_high_water_mark(self._path)
@@ -631,13 +700,41 @@ class QBCHBSPersistentSigner:
             self._path, canonical + f"checksum={_checksum(canonical).hex()}\n"
         )
 
+    def apply_external_mark(self, external_next_leaf_index: int) -> int:
+        """Apply an external monotonic anchor: the vault
+        ``nextLeafIndex`` read by the caller from a trusted chain source.
+
+        If the mark is ahead of local state, local state skips forward
+        to it and is persisted (state plus sidecar) before this returns,
+        so no signature can be released below the mark. If the mark is
+        at or behind local state, local state never moves backward. A
+        mark at or beyond the leaf count fails closed. Local code
+        cannot prove the mark is authentic; a stale or forged low mark
+        gives no protection, and a forged high mark can only burn
+        leaves. Returns the resulting next leaf index.
+        """
+        mark = _validate_external_mark(
+            external_next_leaf_index, 1 << self._height
+        )
+        if mark > self._next_leaf_index:
+            # Advance in memory first: if persisting fails, this process
+            # still cannot hand out a leaf below the external mark.
+            self._next_leaf_index = mark
+            self._save()
+        return self._next_leaf_index
+
     def sign_next_with_randomizer(
-        self, digest: bytes, randomizer: bytes
+        self,
+        digest: bytes,
+        randomizer: bytes,
+        external_next_leaf_index: int | None = None,
     ) -> tuple[int, bytes]:
         if len(digest) != 32:
             raise ValueError("digest must be exactly 32 bytes")
         if len(randomizer) != 32:
             raise ValueError("randomizer must be exactly 32 bytes")
+        if external_next_leaf_index is not None:
+            self.apply_external_mark(external_next_leaf_index)
         if self.remaining <= 0:
             raise ValueError("QBC-HBS tree exhausted: rotate to a new root key")
         leaf_index = self._next_leaf_index
@@ -646,8 +743,14 @@ class QBCHBSPersistentSigner:
         signature = self._keypair._sign_leaf(digest, leaf_index, randomizer)
         return leaf_index, signature
 
-    def sign_next(self, digest: bytes) -> tuple[int, bytes]:
-        return self.sign_next_with_randomizer(digest, secrets.token_bytes(32))
+    def sign_next(
+        self, digest: bytes, external_next_leaf_index: int | None = None
+    ) -> tuple[int, bytes]:
+        return self.sign_next_with_randomizer(
+            digest,
+            secrets.token_bytes(32),
+            external_next_leaf_index=external_next_leaf_index,
+        )
 
 
 def verify_hbs(public_key: bytes, digest: bytes, signature: bytes) -> bool:

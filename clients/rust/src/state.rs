@@ -13,6 +13,11 @@
 //!   [`StateError::Rollback`]: copying only the state file must never
 //!   silently reuse leaves.
 //! * Saving over a newer on-disk state for the same root is refused.
+//! * An external monotonic anchor (the vault `nextLeafIndex`, read by the
+//!   caller from a trusted chain source) can skip local state forward
+//!   before signing. This closes restoring state and sidecar together
+//!   from an old backup, provided the supplied mark is authentic; local
+//!   code cannot authenticate it.
 //! * Files carry a Keccak checksum and are created with `0600`
 //!   permissions on Unix. The checksum detects corruption; it is **not**
 //!   encryption. The seed in the state file is the private key.
@@ -41,6 +46,10 @@ pub enum StateError {
     Corrupt(String),
     Rollback(String),
     Exhausted,
+    ExternalMarkExhausted {
+        external_next_leaf_index: usize,
+        leaf_count: usize,
+    },
     InvalidHeight(u8),
 }
 
@@ -53,6 +62,13 @@ impl fmt::Display for StateError {
             StateError::Exhausted => {
                 write!(f, "QBC-HBS tree exhausted: rotate to a new root key")
             }
+            StateError::ExternalMarkExhausted {
+                external_next_leaf_index,
+                leaf_count,
+            } => write!(
+                f,
+                "external mark {external_next_leaf_index} is at or beyond leaf count {leaf_count}: tree exhausted, rotate to a new root key"
+            ),
             StateError::InvalidHeight(height) => {
                 write!(
                     f,
@@ -76,8 +92,10 @@ fn checksum(canonical: &str) -> [u8; 32] {
     keccak256(&preimage)
 }
 
-/// Serializable signer state. `seed` is secret key material.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Serializable signer state. `seed` is secret key material; the manual
+/// `Debug` implementation redacts it so formatting state cannot leak the
+/// private key into logs.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PersistentSignerState {
     pub seed: [u8; 32],
     pub key_identifier: [u8; 32],
@@ -86,6 +104,19 @@ pub struct PersistentSignerState {
     /// Monotonic save counter; helps detect restored older files.
     pub generation: u64,
     pub root: [u8; 32],
+}
+
+impl fmt::Debug for PersistentSignerState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersistentSignerState")
+            .field("seed", &"<redacted>")
+            .field("key_identifier", &self.key_identifier)
+            .field("height", &self.height)
+            .field("next_leaf_index", &self.next_leaf_index)
+            .field("generation", &self.generation)
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 impl PersistentSignerState {
@@ -509,6 +540,14 @@ pub fn rotation_plan(state: &PersistentSignerState, threshold: usize) -> Rotatio
     }
 }
 
+/// Result of applying an external monotonic anchor to a signer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalMarkOutcome {
+    pub previous_next_leaf_index: usize,
+    pub external_next_leaf_index: usize,
+    pub applied_next_leaf_index: usize,
+}
+
 /// A signer bound to a state file. Signing persists the burned leaf
 /// before releasing the signature.
 pub struct PersistentSigner {
@@ -575,6 +614,41 @@ impl PersistentSigner {
         self.state.next_leaf_index
     }
 
+    /// Apply an external monotonic anchor: the vault `nextLeafIndex`
+    /// read by the caller from a trusted chain source.
+    ///
+    /// If the mark is ahead of local state, local state skips forward to
+    /// it and is persisted (state plus sidecar) before this returns, so
+    /// no signature can be released below the mark. If the mark is at or
+    /// behind local state, local state never moves backward. A mark at
+    /// or beyond the leaf count fails closed. Local code cannot prove
+    /// the mark is authentic; supplying a stale or forged low mark gives
+    /// no protection, and a forged high mark can only burn leaves.
+    pub fn apply_external_mark(
+        &mut self,
+        external_next_leaf_index: usize,
+    ) -> Result<ExternalMarkOutcome, StateError> {
+        let leaf_count = self.state.leaf_count();
+        if external_next_leaf_index >= leaf_count {
+            return Err(StateError::ExternalMarkExhausted {
+                external_next_leaf_index,
+                leaf_count,
+            });
+        }
+        let previous_next_leaf_index = self.state.next_leaf_index;
+        if external_next_leaf_index > previous_next_leaf_index {
+            // Advance in memory first: if persisting fails, this process
+            // still cannot hand out a leaf below the external mark.
+            self.state.next_leaf_index = external_next_leaf_index;
+            self.state.save(&self.path)?;
+        }
+        Ok(ExternalMarkOutcome {
+            previous_next_leaf_index,
+            external_next_leaf_index,
+            applied_next_leaf_index: self.state.next_leaf_index,
+        })
+    }
+
     /// Sign a digest with the next leaf. The leaf is burned in persisted
     /// state first; if persisting fails, no signature is released and the
     /// in-memory index stays advanced so this process cannot reuse it.
@@ -594,6 +668,30 @@ impl PersistentSigner {
             .sign_leaf(digest, leaf_index, randomizer)
             .map_err(|message| StateError::Corrupt(message.to_string()))?;
         Ok((leaf_index, signature))
+    }
+
+    /// Apply an external vault mark, then sign. The skip-ahead state is
+    /// persisted before signing, and the signed leaf is burned in
+    /// persisted state before the signature is released.
+    pub fn sign_next_with_randomizer_and_external_mark(
+        &mut self,
+        digest: &[u8; 32],
+        randomizer: &[u8; 32],
+        external_next_leaf_index: usize,
+    ) -> Result<(usize, Vec<u8>), StateError> {
+        self.apply_external_mark(external_next_leaf_index)?;
+        self.sign_next_with_randomizer(digest, randomizer)
+    }
+
+    /// Apply an external vault mark, then sign with a fresh CSPRNG
+    /// randomizer.
+    pub fn sign_next_with_external_mark(
+        &mut self,
+        digest: &[u8; 32],
+        external_next_leaf_index: usize,
+    ) -> Result<(usize, Vec<u8>), StateError> {
+        self.apply_external_mark(external_next_leaf_index)?;
+        self.sign_next(digest)
     }
 
     /// Sign with a fresh CSPRNG randomizer.
@@ -664,6 +762,15 @@ mod tests {
             PersistentSignerState::load(&path),
             Err(StateError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn debug_output_redacts_seed() {
+        let state = PersistentSignerState::new([0xab; 32], [0x20; 32], 2).unwrap();
+        let debug = format!("{state:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("171"));
+        assert!(!debug.contains("abab"));
     }
 
     #[test]

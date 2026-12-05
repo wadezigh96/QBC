@@ -114,9 +114,19 @@ hash plus roughly 67 × ~7.5 average chain hashes and `h` Merkle hashes.
   closed: loading without the high-water-mark sidecar is an error, and
   loading state below the mark is an error. Copy the `.hwm` sidecar with
   every state backup. Restoring both files from an old backup together
-  still rolls back; only an external monotonic anchor (the vault mark,
-  checked before signing when reachable, or hardware counters) closes
-  that.
+  still rolls local state back, so signers also accept an external
+  monotonic anchor: the vault `nextLeafIndex`, supplied by the caller
+  before signing (`apply_external_mark` in Rust and Python, the
+  `external_next_leaf_index` signing argument in Python, and
+  `qbc sign-intent --external-next-leaf-index <n>` in the Rust CLI). If
+  the mark is ahead of local state, the signer skips forward to it and
+  persists state plus sidecar before any signature is released. If the
+  mark is at or behind local state, local state never moves backward. A
+  mark at or beyond `leafCount` fails closed and releases no signature.
+  Local code cannot prove the mark is authentic: the caller must read it
+  from a trusted vault/chain source. A stale or forged low mark gives no
+  protection; a forged high mark can only burn leaves. Hardware counters
+  remain a possible stronger anchor.
 - The in-memory signers keep no durable state and are for tests and
   embedding only; restarting one with the same keypair reuses leaves.
 - Never reuse one seed+identifier pair across trees, heights, or vaults.
@@ -142,7 +152,10 @@ and digest `keccak256("qbc-v2-golden-intent")`, root
 ## Known limitations
 
 - Stateful: leaf state must be backed up (with its sidecar) and never
-  rolled back. This remains the dominant real-world risk.
+  rolled back. The external vault-mark anchor closes restored-backup
+  reuse only when the caller supplies the current authentic mark before
+  signing; without it, restoring state and sidecar together still rolls
+  back. This remains the dominant real-world risk.
 - Large signatures (~2.4 KB) and verification gas versus classical schemes.
 - Pure-Python key generation is slow at larger heights (height 2 takes a
   few seconds); the Rust client is fast.

@@ -30,8 +30,8 @@ pub use policy::{
     AgentSessionPolicy, DenyReason, PolicyDecision,
 };
 pub use state::{
-    rotation_plan, LoadReport, PersistentSigner, PersistentSignerState, RotationAction,
-    RotationPlan, StateError,
+    rotation_plan, ExternalMarkOutcome, LoadReport, PersistentSigner, PersistentSignerState,
+    RotationAction, RotationPlan, StateError,
 };
 
 const INTENT_DOMAIN: &[u8] = b"QBC_INTENT_V1";

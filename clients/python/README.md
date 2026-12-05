@@ -28,8 +28,15 @@ signer = QBCHBSPersistentSigner.create(
     "signer.state", seed_32_bytes, identifier_32_bytes, height=4
 )
 intent = Intent(...)            # typed vault intent
-leaf_index, signature = signer.sign_next(intent.digest())
+vault_next_leaf_index = read_vault_mark_from_trusted_chain_source()
+leaf_index, signature = signer.sign_next(
+    intent.digest(), external_next_leaf_index=vault_next_leaf_index
+)
 ```
 
-Rotate to a fresh root key well before the tree is exhausted
+The external mark is the vault `nextLeafIndex` read from a trusted
+chain source. The signer skips forward to it and persists that state
+before signing, never moves backward for a lower mark, and fails
+closed at or beyond the leaf count. Local code cannot authenticate the
+mark. Rotate to a fresh root key well before the tree is exhausted
 (`signer.remaining`).

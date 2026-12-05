@@ -25,9 +25,9 @@ not be migrated. Generate a fresh seed and tree.
   cryptanalysis or audit.
 - **Do not secure real funds with it.**
 - A standardized verifier such as ML-DSA (NIST FIPS 204) remains a possible
-  future production option behind the same `IQBCVerifier` seam. The current
-  prototype center is QBC-HBS v1; the grant proposal's production path is
-  separate future work.
+  future production option behind the same `IQBCVerifier` seam. At the
+  time of v1 it was the prototype center; QBC-HBS v2 has since superseded
+  it, and the grant proposal's production path is separate future work.
 
 ## Construction
 

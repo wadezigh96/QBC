@@ -1,6 +1,13 @@
 # QBC-HBS v1 Security Analysis and v2 Hardening Specification
 
-Status: analysis and specification for the next experimental iteration.
+Status: historical analysis of QBC-HBS v1 and the specification that was
+implemented as QBC-HBS v2 in QBC commit
+`82ca04accaa65e20fbfeb32430ecf4bad4a7d1cd` and QBC-contracts commit
+`f7c26a491ad395d02f5ac8b76f0e39c5c960244f`. Findings F1-F5 below describe
+the v1 code at QBC commit `5c18ed8b4e05e66a3bf1c6cd8fc198f56fc500a1` and
+QBC-contracts commit `22f51e043acfac3344686a3f0cc53a7b98818885`; their
+file/line references point into that v1 snapshot, not current code. Each
+finding is marked with its v2 resolution.
 Nothing in this document is a claim that QBC-HBS is standardized, audited,
 proven quantum-proof forever, or safe for real funds. The strongest honest
 claim available is narrower: under the threat model below, and assuming
@@ -38,7 +45,7 @@ Out of model (residual risk, not solved here):
 - Availability attacks (burning leaves, exhausting the tree, gas griefing)
   except where they turn into forgery.
 
-## 2. Construction being analyzed (v1)
+## 2. Construction analyzed (v1, historical)
 
 - Hash: Keccak-256 everywhere. Seed: 32 bytes. Tree height `h` in 1..16,
   so 2 to 65,536 one-time leaves.
@@ -107,9 +114,11 @@ collision/second-preimage, the seed, or a second signature under the same
 leaf. This is the standard Winternitz checksum argument; it is a proof
 sketch in the random-oracle model, not a formal proof for this encoding.
 
-## 5. Findings, worst first
+## 5. Findings in v1, worst first (resolved in v2 as marked)
 
 ### F1. State rollback can silently reuse leaves (material)
+
+**Resolved in v2:** fail-closed sidecar loading in Rust and Python, a persistent Python signer, and the client external vault-mark anchor for restored state+sidecar backups when the caller supplies the authentic mark.
 
 - Rust `PersistentSignerState::load` succeeds when the high-water-mark
   sidecar is absent and only reports the fact
@@ -131,6 +140,8 @@ sketch in the random-oracle model, not a formal proof for this encoding.
 
 ### F2. Seed-derived identifier is a cheap seed oracle and ties keys together (material)
 
+**Resolved in v2:** independent random key identifier, and secret derivation binds that identifier.
+
 - The public identifier is one hash of the seed
   (`crates/qbc/src/hbs.rs:42`). Anyone can test seed guesses offline at
   one hash per guess, and across many keys the same derivation function
@@ -145,6 +156,8 @@ sketch in the random-oracle model, not a formal proof for this encoding.
 
 ### F3. Digits come from the raw digest, with no randomizer or context (moderate)
 
+**Resolved in v2:** fresh per-signature randomizer and key/height/leaf context in the message hash.
+
 - `digits(digest)` is a pure function of the intent digest
   (`crates/qbc/src/hbs.rs:81`, `src/QBCHBSVerifier.sol:71`). An adversary
   who can shape intents can precompute digit patterns before any signature
@@ -156,6 +169,8 @@ sketch in the random-oracle model, not a formal proof for this encoding.
 
 ### F4. Height is bound only indirectly (minor)
 
+**Resolved in v2:** height is bound explicitly into chain, leaf, and node hashes.
+
 - Height enters secret and identifier derivation, but chain, leaf, and
   node hashes do not name it. A public key with a tampered height fails
   verification through root shape and path length, so no transplant was
@@ -164,6 +179,8 @@ sketch in the random-oracle model, not a formal proof for this encoding.
   if parameters ever change.
 
 ### F5. Seed handling in the CLI (moderate)
+
+**Resolved in v2:** `--seed-hex` was removed; key generation uses the OS CSPRNG. Plaintext state-file backup risk remains residual.
 
 - `keygen --seed-hex` takes the private seed as a command-line argument
   (`crates/qbc/src/cli.rs:131`), where it is visible in process listings
@@ -246,10 +263,12 @@ Construction changes:
    it. Deterministic seeds remain available through library APIs for
    tests and golden vectors only.
 
-## 7. Attack tests required before this is done
+## 7. Attack tests required by this specification (now implemented)
 
-Each test is written first and observed failing against v1 behavior or
-absent v2 behavior, then passing after the change:
+Each test was written first and observed failing against v1 behavior or
+absent v2 behavior, then passing after the change. Later local follow-up
+added restored-backup external-anchor tests and a deterministic seeded
+malformed-input differential set across Rust, Python, and Solidity:
 
 - Rollback: loading state without its high-water mark fails in Rust and
   Python; restoring an old state over a newer mark fails; a persistent
@@ -278,10 +297,13 @@ absent v2 behavior, then passing after the change:
   no formal proof, not LMS/SLH-DSA/ML-DSA, not for real funds.
 - State remains the dominant risk. Fail-closed loading stops accidental
   rollback when the sidecar is missing or newer; restoring both files
-  from an old backup together still rolls back, and only an external
-  monotonic anchor (the vault mark, checked before signing, or hardware
-  counters) can close that. Signing must check the vault mark when the
-  vault is reachable.
+  from an old backup together still rolls local state back. The clients
+  and Rust CLI now accept the vault mark as an external monotonic anchor
+  before signing, skip forward, and persist that state before releasing
+  a signature. That closes restored-backup reuse only when the caller
+  supplies the current authentic mark from a trusted vault/chain source;
+  local code cannot authenticate it. Hardware counters remain a possible
+  stronger anchor.
 - The seed and identifier must both be generated with a CSPRNG, kept
   secret (seed) and unique (identifier), and never reused as a pair.
 - Collision attacks on the 256-bit intent digest remain at the section 3

@@ -404,6 +404,36 @@ impl QbcHbsSigner {
         self.keypair.leaf_count() - self.next_leaf_index
     }
 
+    /// Apply an external monotonic anchor (vault `nextLeafIndex` read by
+    /// the caller from a trusted chain source). Skips forward only;
+    /// never moves backward. A mark at or beyond the leaf count fails
+    /// closed. This in-memory signer persists nothing, so prefer
+    /// `PersistentSigner` for real state handling.
+    pub fn apply_external_mark(
+        &mut self,
+        external_next_leaf_index: usize,
+    ) -> Result<usize, &'static str> {
+        if external_next_leaf_index >= self.keypair.leaf_count() {
+            return Err(
+                "external mark at or beyond leaf count: tree exhausted, rotate to a new root key",
+            );
+        }
+        if external_next_leaf_index > self.next_leaf_index {
+            self.next_leaf_index = external_next_leaf_index;
+        }
+        Ok(self.next_leaf_index)
+    }
+
+    pub fn sign_next_with_randomizer_and_external_mark(
+        &mut self,
+        digest: &[u8; 32],
+        randomizer: &[u8; 32],
+        external_next_leaf_index: usize,
+    ) -> Result<Vec<u8>, &'static str> {
+        self.apply_external_mark(external_next_leaf_index)?;
+        self.sign_next_with_randomizer(digest, randomizer)
+    }
+
     pub fn sign_next_with_randomizer(
         &mut self,
         digest: &[u8; 32],

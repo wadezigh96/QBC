@@ -20,7 +20,9 @@ or safe for real funds today.
 4. The vault's persisted `nextLeafIndex` high-water mark is authoritative
    for reuse: indices below it are rejected, gaps from burned leaves are
    accepted, and clients persist their next index before revealing a
-   signature.
+   signature. Clients can apply that mark as an external monotonic anchor
+   before signing; the caller must read it from a trusted vault/chain
+   source because local code cannot authenticate it.
 5. Domain separation strings and bound context (key identifier, height,
    leaf, chain, step) prevent cross-protocol and cross-position hash
    reuse.
@@ -50,8 +52,10 @@ both. Research tasks:
 - Client state persistence: atomic persist-before-reveal, encrypted state
   backup, monotonic counters in secure hardware where available.
 - Recovery from lost state without reuse (skip-ahead is implemented
-  vault-side since v1 and fail-closed sidecar loading since v2;
-  guardian-assisted resync remains future work).
+  vault-side since v1, fail-closed sidecar loading since v2, and the
+  client-side external vault-mark anchor now skips restored state forward
+  and persists it before signing; guardian-assisted resync and hardware
+  counters remain future work).
 - Detection: monitoring for duplicate leaf indices on-chain and in mempools.
 - Burned-leaf accounting for reverted or unincluded transactions.
 
@@ -73,8 +77,11 @@ both. Research tasks:
   rotation behavior, nonce/leaf coupling, guardian recovery interplay.
 - Fuzzing: malformed public keys/signatures, non-canonical ABI, boundary
   heights, tampered paths and chain values, client/vault state desync.
+  A deterministic seeded mutation set now runs in Rust, Python, and
+  Solidity; broader coverage-guided campaigns remain future work.
 - Cross-language golden vectors for every parameter/version change.
-- Differential testing between Python, Rust, and Solidity verifiers.
+- Differential testing between Python, Rust, and Solidity verifiers,
+  started with the shared golden vector and seeded malformed-input set.
 - Formal verification targets: verifier acceptance implies leaf commitment
   under the registered root; vault state transitions preserve invariants.
 

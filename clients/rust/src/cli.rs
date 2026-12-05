@@ -8,7 +8,6 @@
 //! signature is released, and QBC-HBS v2 is experimental and unaudited.
 
 use std::fs;
-use std::io::Read;
 use std::path::PathBuf;
 
 use crate::bench::{benchmark_hbs, parameter_table, signature_size_bytes};
@@ -28,7 +27,8 @@ USAGE:
   qbc intent-digest --chain-id <n> --vault <addr> --action <name> \
 --target <addr> --token <addr> --amount <n> --value <n> --nonce <n> \
 --expiry <n> --key-id <bytes32> [--data-hex <hex>]
-  qbc sign-intent --state <path> --digest-hex <64 hex>
+  qbc sign-intent --state <path> --digest-hex <64 hex> \
+[--external-next-leaf-index <n>]
   qbc verify --public-key-hex <hex> --digest-hex <64 hex> --signature-hex <hex>
   qbc rotate-plan --state <path> [--threshold <n>]
   qbc bench [--height <1-16>] [--iterations <n>]
@@ -40,7 +40,11 @@ revoke-agent-session, cancel-recovery, cancel-policy.
 
 The state file contains the seed (private key). Signing burns a
 one-time leaf in persisted state before releasing the signature; a
-signature in a reverted or unincluded transaction still burns its leaf.";
+signature in a reverted or unincluded transaction still burns its leaf.
+--external-next-leaf-index is the vault nextLeafIndex anchor: read it
+from a trusted vault/chain source before signing. The signer skips
+forward to it and persists that state first; it never moves backward,
+and a mark at or beyond the leaf count fails closed.";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2)
@@ -70,12 +74,57 @@ fn state_path(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn random_32() -> Result<[u8; 32], String> {
-    let mut bytes = [0u8; 32];
-    let mut file = fs::File::open("/dev/urandom")
-        .map_err(|e| format!("cannot open /dev/urandom for key generation: {e}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|e| format!("cannot read from /dev/urandom: {e}"))?;
-    Ok(bytes)
+    crate::hbs::random_32().map_err(|message| message.to_string())
+}
+
+/// Strictly parse `sign-intent` flags. Unknown, duplicated, positional,
+/// or valueless flags are errors: a typoed external-anchor flag must
+/// never silently sign without the anchor.
+fn sign_intent_flags(args: &[String]) -> Result<(PathBuf, [u8; 32], Option<usize>), String> {
+    let mut state = None;
+    let mut digest = None;
+    let mut external_mark = None;
+    let mut index = 0;
+    while index < args.len() {
+        let name = args[index].as_str();
+        if !matches!(
+            name,
+            "--state" | "--digest-hex" | "--external-next-leaf-index"
+        ) {
+            return Err(format!("unknown sign-intent argument {name:?}\n\n{USAGE}"));
+        }
+        let value = args
+            .get(index + 1)
+            .filter(|value| !value.starts_with("--"))
+            .ok_or_else(|| format!("missing value for {name}"))?;
+        match name {
+            "--state" => {
+                if state.replace(PathBuf::from(value)).is_some() {
+                    return Err("duplicate --state flag".to_string());
+                }
+            }
+            "--digest-hex" => {
+                if digest.replace(parse_bytes32(value)?).is_some() {
+                    return Err("duplicate --digest-hex flag".to_string());
+                }
+            }
+            "--external-next-leaf-index" => {
+                let mark = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --external-next-leaf-index value {value:?}"))?;
+                if external_mark.replace(mark).is_some() {
+                    return Err("duplicate --external-next-leaf-index flag".to_string());
+                }
+            }
+            _ => unreachable!(),
+        }
+        index += 2;
+    }
+    Ok((
+        state.ok_or_else(|| format!("missing required flag --state\n\n{USAGE}"))?,
+        digest.ok_or_else(|| format!("missing required flag --digest-hex\n\n{USAGE}"))?,
+        external_mark,
+    ))
 }
 
 fn action_from_name(name: &str) -> Result<Action, String> {
@@ -206,12 +255,20 @@ pub fn run(args: &[String]) -> Result<String, String> {
             ))
         }
         "sign-intent" => {
-            let path = state_path(rest)?;
-            let digest = parse_bytes32(required_flag(rest, "--digest-hex")?)?;
+            let (path, digest, external_mark) = sign_intent_flags(rest)?;
             let (mut signer, _) = PersistentSigner::load(&path).map_err(|e| e.to_string())?;
-            let (leaf_index, signature) = signer.sign_next(&digest).map_err(|e| e.to_string())?;
+            let (leaf_index, signature) = match external_mark {
+                Some(mark) => signer
+                    .sign_next_with_external_mark(&digest, mark)
+                    .map_err(|e| e.to_string())?,
+                None => signer.sign_next(&digest).map_err(|e| e.to_string())?,
+            };
+            let external_line = match external_mark {
+                Some(mark) => format!("external_next_leaf_index={mark}\n"),
+                None => String::new(),
+            };
             Ok(format!(
-                "leaf_index={}\nsignature={}\nremaining={}\nwarning: leaf {leaf_index} is burned even if the transaction reverts or is never included",
+                "{external_line}leaf_index={}\nsignature={}\nremaining={}\nwarning: leaf {leaf_index} is burned even if the transaction reverts or is never included",
                 leaf_index,
                 encode_hex_prefixed(&signature),
                 signer.remaining(),
@@ -375,6 +432,86 @@ mod tests {
         ]))
         .unwrap();
         assert!(plan.contains("action=rotate-now"));
+    }
+
+    #[test]
+    fn sign_intent_external_mark_skips_ahead_and_fails_closed() {
+        let path = temp_state("external-mark");
+        let path_text = path.to_string_lossy().to_string();
+        run(&args(&["keygen", "--state", &path_text, "--height", "2"])).unwrap();
+        let digest = crate::keccak256(b"cli external mark");
+        let signed = run(&args(&[
+            "sign-intent",
+            "--state",
+            &path_text,
+            "--digest-hex",
+            &encode_hex(&digest),
+            "--external-next-leaf-index",
+            "2",
+        ]))
+        .unwrap();
+        assert!(signed.contains("external_next_leaf_index=2"));
+        assert!(signed.contains("leaf_index=2"));
+        assert!(signed.contains("remaining=1"));
+        // Exhausted external mark fails closed; no leaf is burned by it.
+        assert!(run(&args(&[
+            "sign-intent",
+            "--state",
+            &path_text,
+            "--digest-hex",
+            &encode_hex(&digest),
+            "--external-next-leaf-index",
+            "4",
+        ]))
+        .is_err());
+        // A present anchor flag without a value must fail closed, not
+        // silently sign without the anchor.
+        assert!(run(&args(&[
+            "sign-intent",
+            "--state",
+            &path_text,
+            "--digest-hex",
+            &encode_hex(&digest),
+            "--external-next-leaf-index",
+        ]))
+        .is_err());
+        // Typoed, duplicated, or unknown sign-intent flags must fail
+        // closed instead of silently signing without the anchor.
+        for bad_args in [
+            vec![
+                "sign-intent",
+                "--state",
+                &path_text,
+                "--digest-hex",
+                &encode_hex(&digest),
+                "--external-next-leaf-indx",
+                "3",
+            ],
+            vec![
+                "sign-intent",
+                "--state",
+                &path_text,
+                "--digest-hex",
+                &encode_hex(&digest),
+                "--external-next-leaf-index",
+                "3",
+                "--external-next-leaf-index",
+                "3",
+            ],
+            vec![
+                "sign-intent",
+                "--state",
+                &path_text,
+                "--digest-hex",
+                &encode_hex(&digest),
+                "--unknown-flag",
+                "3",
+            ],
+        ] {
+            assert!(run(&args(&bad_args)).is_err());
+        }
+        let remaining = run(&args(&["remaining", "--state", &path_text])).unwrap();
+        assert!(remaining.contains("next_leaf_index=3"));
     }
 
     #[test]
